@@ -4,7 +4,35 @@ All notable changes to libvirtpy are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-07
+
+### Performance
+
+- `libvirtpy.xml`: lazy top-level package exports (`__getattr__`) so importing one
+  document package does not load all others (e.g. `Secret` drops from ~614 ms to ~66 ms).
+- `libvirtpy.xml`: enabled `defer_build=True` on `LibvirtXmlModel` with thread-safe
+  on-demand recursive model building (`ensure_built`), cutting `import libvirtpy.xml` to
+  ~1.4 ms, `Domain` import to ~219 ms, and `import libvirtpy.client` from ~698 ms to
+  ~383 ms.
+- `libvirtpy.xml`: added O(1) attribute-peek union dispatch (`_dispatch.py`) and lighter
+  `StableXmlElement.from_native` tree conversion, cutting `Domain.from_xml` on sample
+  XML by ~8.8x (and `pytest -m corpus` from ~35 s to ~14 s).
+
+### Fixed
+
+- `.github/workflows/ci.yml`, `pyproject.toml`, `docs/conf.py`: aligned the default
+  branch name from `master` to `main`.
+- `tools/gen_protocol.py`: added the repository root to `sys.path` when executed as a
+  script so `python tools/gen_protocol.py` works directly as documented.
+- `tools/gen_typed_params.py`: fixed module docstring output path (`rpc/protocol/typed_hints.py`).
+
+### Documentation
+
+- `docs/development.md`: updated coverage gating, corpus round-trip status,
+  `gen_exports.py --extra` notes, deselected markers, Sphinx `-W` flag, and lazy
+  model/dispatch internals.
+
+## [0.1.0] - 2026-11-25
 
 ### Added
 

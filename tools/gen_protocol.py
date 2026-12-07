@@ -18,7 +18,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tools.xdr_parser import (
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
+
+from tools.xdr_parser import (  # noqa: E402  (needs repo root on sys.path when run as a script)
     Definitions,
     Enum,
     Struct,
@@ -28,7 +32,6 @@ from tools.xdr_parser import (
     parse,
 )
 
-REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 CORPUS = REPOSITORY_ROOT / ".cache" / "libvirt"
 OUTPUT = REPOSITORY_ROOT / "src" / "libvirtpy" / "rpc" / "protocol"
 SOURCES = (

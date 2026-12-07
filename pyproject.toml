@@ -32,7 +32,7 @@ dependencies = [
 Homepage = "https://github.com/SupremeCommanderTwo/libvirtpy"
 Repository = "https://github.com/SupremeCommanderTwo/libvirtpy"
 Issues = "https://github.com/SupremeCommanderTwo/libvirtpy/issues"
-Changelog = "https://github.com/SupremeCommanderTwo/libvirtpy/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/SupremeCommanderTwo/libvirtpy/blob/main/CHANGELOG.md"
 Documentation = "https://libvirtpy.readthedocs.io"
 
 [dependency-groups]

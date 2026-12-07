@@ -1,4 +1,4 @@
-"""Generate ``client/protocol/typed_hints.py``: the type of each typed parameter.
+"""Generate ``rpc/protocol/typed_hints.py``: the type of each typed parameter.
 
 libvirt's setters take lists of ``(name, type, value)`` and the daemon rejects a
 value whose integer width differs from the one it expects. The headers document

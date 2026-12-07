@@ -10,6 +10,7 @@ from pydantic_xml import BaseXmlModel, errors
 # typed as the standard library's etree, which the overridden methods declare.
 from pydantic_xml.element.native import etree
 
+from libvirtpy.xml._dispatch import ensure_built, optimize_serializer
 from libvirtpy.xml._xml_element import StableXmlElement
 
 __all__ = ["LibvirtXmlModel"]
@@ -25,7 +26,15 @@ class LibvirtXmlModel(BaseXmlModel, search_mode="unordered"):
     appear out of declaration order.
     """
 
-    model_config = ConfigDict(extra="ignore", validate_assignment=True)
+    model_config = ConfigDict(
+        extra="ignore", validate_assignment=True, defer_build=True
+    )
+
+    @classmethod
+    def __build_serializer__(cls) -> None:
+        """Build the XML serializer and install fast union dispatchers."""
+        super().__build_serializer__()
+        optimize_serializer(cls.__xml_serializer__)
 
     @classmethod
     def from_xml_tree(
@@ -53,6 +62,7 @@ class LibvirtXmlModel(BaseXmlModel, search_mode="unordered"):
             element of this model.
         :raises pydantic.ValidationError: if the content does not fit the model.
         """
+        ensure_built(cls, LibvirtXmlModel)
         serializer = cls.__xml_serializer__
         assert serializer is not None, f"model {cls.__name__} is partially initialized"
 
@@ -113,6 +123,7 @@ class LibvirtXmlModel(BaseXmlModel, search_mode="unordered"):
         :param exclude_unset: leave out fields that were never set.
         :returns: the root element.
         """
+        ensure_built(type(self), LibvirtXmlModel)
         return super().to_xml_tree(
             skip_empty=skip_empty,
             exclude_none=exclude_none,

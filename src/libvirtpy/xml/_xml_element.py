@@ -35,22 +35,50 @@ class StableXmlElement(LxmlXmlElement):
         :param element: the lxml element to copy, with its descendants.
         :returns: the same tree as ``StableXmlElement`` objects.
         """
-        return cls(
-            tag=str(element.tag),
+        instance = cls.__new__(cls)
+        instance._tag = str(element.tag)
+        instance._nsmap = None
+        instance._sourceline = (
+            cast(int, element.sourceline) if element.sourceline is not None else -1
+        )
+
+        attrib = element.attrib
+        attributes = (
+            {str(name): str(value) for name, value in attrib.items()}
+            if attrib
+            else None
+        )
+        children: list[BaseXmlElement[etree._Element]] = [
+            cls.from_native(child) for child in element if isinstance(child.tag, str)
+        ]
+        instance._state = BaseXmlElement.State(
             text=element.text,
             tail=element.tail,
-            attributes={
-                str(name): str(value) for name, value in element.attrib.items()
-            },
-            elements=[
-                cls.from_native(child)
-                for child in element
-                if isinstance(child.tag, str)  # comments and PIs have a function tag
-            ],
-            sourceline=cast(int, element.sourceline)
-            if element.sourceline is not None
-            else -1,
+            attrib=attributes,
+            elements=children,
+            next_element_idx=0,
         )
+        return instance
+
+    def peek_element_attribute(
+        self, tag: str, attribute: str
+    ) -> tuple[bool, str | None]:
+        """Peek an attribute of the next unread child with ``tag`` without moving it.
+
+        :param tag: the child tag to look for.
+        :param attribute: the attribute name to read from that child.
+        :returns: ``(found, value)``; ``found`` is ``False`` when no unread child
+            matches ``tag``.
+        """
+        state = self._state
+        for index in range(state.next_element_idx, len(state.elements)):
+            candidate = state.elements[index]
+            if candidate.tag != tag:
+                continue
+            attrib = candidate._state.attrib
+            return True, attrib.get(attribute) if attrib is not None else None
+
+        return False, None
 
     def find_element(
         self,
