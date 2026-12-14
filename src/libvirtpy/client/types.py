@@ -1,11 +1,37 @@
 """Plain result types of the client that are not XML models."""
 
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, IntFlag
 
 from libvirtpy.rpc.typed_params import TypedValue
 
-__all__ = ["DomainInfo", "DomainState", "JobStats", "VcpuStatus"]
+__all__ = ["DomainInfo", "DomainState", "JobStats", "MigrationFlags", "VcpuStatus"]
+
+
+class MigrationFlags(IntFlag):
+    """Flags for ``migrate_domain`` and ``migrate_domain_*3_params``."""
+
+    LIVE = 1 << 0
+    PEER2PEER = 1 << 1
+    TUNNELLED = 1 << 2
+    PERSIST_DEST = 1 << 3
+    UNDEFINE_SOURCE = 1 << 4
+    PAUSED = 1 << 5
+    NON_SHARED_DISK = 1 << 6
+    NON_SHARED_INC = 1 << 7
+    CHANGE_PROTECTION = 1 << 8
+    UNSAFE = 1 << 9
+    OFFLINE = 1 << 10
+    COMPRESSED = 1 << 11
+    ABORT_ON_ERROR = 1 << 12
+    AUTO_CONVERGE = 1 << 13
+    RDMA_PIN_ALL = 1 << 14
+    POSTCOPY = 1 << 15
+    TLS = 1 << 16
+    PARALLEL = 1 << 17
+    NON_SHARED_SYNCHRONOUS_WRITES = 1 << 18
+    POSTCOPY_RESUME = 1 << 19
+    ZEROCOPY = 1 << 20
 
 
 class DomainState(IntEnum):

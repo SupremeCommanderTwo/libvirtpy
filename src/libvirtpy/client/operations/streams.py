@@ -198,4 +198,5 @@ def _stream(reply: object) -> RemoteStream:
     """
     if not isinstance(reply, RemoteStream | AsyncRemoteStream):
         raise TypeError(f"expected a stream, got {reply!r}")
+
     return cast(RemoteStream, reply)

@@ -46,6 +46,7 @@ def list_node_devices(*, capability: str | None = None) -> Operation[list[Device
     devices = yield from fetch_models("node_device_get_xml_desc", handles, Device)
     if capability is None:
         return devices
+
     return [
         device
         for device in devices

@@ -90,4 +90,5 @@ def get_secret_value(secret: SecretRef) -> Operation[bytes]:
     reply = yield Request("secret_get_value", {"secret": handle, "flags": 0})
     if not isinstance(reply, bytes):
         raise TypeError(f"expected bytes, got {reply!r}")
+
     return reply

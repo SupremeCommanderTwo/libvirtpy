@@ -5,11 +5,13 @@ packet is a 4-byte length (counting itself), a 24-byte header and an XDR
 payload. The sync and the async client only move the bytes.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from libvirtpy.errors import LibvirtPyError
 from libvirtpy.rpc import xdr
+from libvirtpy.rpc._fds import close_fds
 from libvirtpy.rpc.errors import LibvirtError, error_class_for
 from libvirtpy.rpc.procedure import Procedure
 from libvirtpy.rpc.protocol import types
@@ -52,6 +54,7 @@ class Completed:
     serial: int
     result: Any = None
     error: LibvirtError | None = None
+    fds: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,7 @@ class Session:
         self._streams: dict[int, int] = {}
         self._finishing: set[int] = set()
         self._stream_events: list[StreamEvent] = []
+        self._incoming_fds: list[int] = []
 
     def call(
         self,
@@ -101,53 +105,78 @@ class Session:
         args: Any = None,
         *,
         stream: bool = False,
+        fds: int = 0,
     ) -> tuple[int, bytes]:
         """Build the packet of a call.
 
         :param procedure: the procedure to call.
         :param args: the arguments struct, or ``None`` if the procedure has none.
         :param stream: the call opens a data stream, which gets the call's serial.
+        :param fds: number of outbound file descriptors accompanying the call.
         :returns: the serial of the call and the bytes to send.
-        :raises ProtocolError: if the arguments do not match the procedure.
+        :raises ProtocolError: if the arguments do not match the procedure or ``fds``
+            is out of range.
         """
         if (procedure.args is None) != (args is None):
             raise ProtocolError(f"wrong arguments for {procedure.name}")
+
+        if fds < 0 or fds > types.VIR_NET_MESSAGE_NUM_FDS_MAX:
+            raise ProtocolError(
+                f"cannot pass {fds} file descriptors "
+                f"(maximum {types.VIR_NET_MESSAGE_NUM_FDS_MAX})"
+            )
 
         serial = self._next_serial
         self._next_serial += 1
         self._pending[serial] = procedure
         if stream:
             self._streams[serial] = procedure.number
+
         payload = b"" if args is None else xdr.encode(_arguments_type(procedure), args)
+        message_type = types.VirNetMessageType.CALL
+        if fds > 0:
+            payload = xdr.encode(xdr.UINT, fds) + payload
+            message_type = types.VirNetMessageType.CALL_WITH_FDS
 
         header = types.VirNetMessageHeader(
             prog=types.REMOTE_PROGRAM,
             vers=types.REMOTE_PROTOCOL_VERSION,
             proc=procedure.number,
-            type=types.VirNetMessageType.CALL,
+            type=message_type,
             serial=serial,
             status=types.VirNetMessageStatus.OK,
         )
         return serial, _packet(header, payload)
 
-    def feed(self, data: bytes) -> list[Completed]:
-        """Add received bytes and collect the calls they finish.
+    def feed(self, data: bytes, fds: Sequence[int] = ()) -> list[Completed]:
+        """Add received bytes (and any ancillary FDs) and collect finished calls.
 
         Packets that are not replies are handled here: a keepalive ping queues
         a pong (see ``take_outgoing``); events and streams are dropped.
 
         :param data: bytes from the socket.
+        :param fds: file descriptors received alongside ``data``.
         :returns: the calls that completed, in arrival order.
         :raises ProtocolError: if a packet is malformed.
         """
         self._buffer += data
+        if fds:
+            self._incoming_fds.extend(fds)
+
         completed = []
 
         for packet in self._packets():
             reply = self._handle(packet)
             if reply is not None:
                 completed.append(reply)
+
         return completed
+
+    def drain_fds(self) -> None:
+        """Close any buffered incoming file descriptors on shutdown."""
+        if self._incoming_fds:
+            close_fds(self._incoming_fds)
+            self._incoming_fds.clear()
 
     def abandon(self, serial: int) -> None:
         """Stop waiting for the reply of a call, and drop it if it comes later.
@@ -171,6 +200,27 @@ class Session:
             status=types.VirNetMessageStatus.OK,
         )
         return _packet(ping, b"")
+
+    def check_keepalive(
+        self, silent_for: float, interval: float, limit: float
+    ) -> bytes | None:
+        """Check silence duration and return a ping packet if due.
+
+        :param silent_for: seconds since bytes were last received.
+        :param interval: seconds before sending a ping.
+        :param limit: seconds before declaring the connection lost.
+        :returns: keepalive ping packet if due, else ``None``.
+        :raises ConnectionLostError: if silence exceeded ``limit``.
+        """
+        if silent_for >= limit:
+            raise ConnectionLostError(
+                f"the daemon has been silent for {silent_for:.0f} seconds"
+            )
+
+        if silent_for >= interval:
+            return self.keepalive_ping()
+
+        return None
 
     def take_outgoing(self) -> bytes:
         """Take the bytes the session wants sent without being asked (pongs).
@@ -218,6 +268,7 @@ class Session:
         """
         if serial in self._streams:
             self._finishing.add(serial)
+
         return self._stream_packet(serial, types.VirNetMessageStatus.OK, b"")
 
     def stream_abort(self, serial: int) -> bytes:
@@ -291,13 +342,16 @@ class Session:
             length = int.from_bytes(self._buffer[:LENGTH_SIZE], "big")
             if length < LENGTH_SIZE + types.VIR_NET_MESSAGE_HEADER_MAX:
                 raise ProtocolError(f"packet length {length} is too small")
+
             if length > types.VIR_NET_MESSAGE_MAX + LENGTH_SIZE:
                 raise ProtocolError(f"packet length {length} is too big")
+
             if len(self._buffer) < length:
                 break
 
             packets.append(bytes(self._buffer[LENGTH_SIZE:length]))
             del self._buffer[:length]
+
         return packets
 
     def _handle(self, packet: bytes) -> Completed | None:
@@ -313,44 +367,95 @@ class Session:
         if header.prog == types.KEEPALIVE_PROGRAM:
             self._answer_keepalive(header)
             return None
+
         if header.prog != types.REMOTE_PROGRAM:
             return None
 
         if header.type == types.VirNetMessageType.MESSAGE:
             self._record_event(header, payload)
             return None
+
         if header.type == types.VirNetMessageType.STREAM:
             self._record_stream(header, payload)
             return None
-        if header.type != types.VirNetMessageType.REPLY:
-            return None
-        return self._complete(header, payload)
+
+        if header.type == types.VirNetMessageType.REPLY:
+            return self._complete(header, payload)
+
+        if header.type == types.VirNetMessageType.REPLY_WITH_FDS:
+            return self._complete_with_fds(header, payload)
+
+        return None
+
+    def _complete_with_fds(
+        self, header: types.VirNetMessageHeader, payload: bytes
+    ) -> Completed | None:
+        """Unpack the FD count prefix of a ``REPLY_WITH_FDS`` and match incoming FDs.
+
+        :param header: the reply's header.
+        :param payload: the reply's body (FD count followed by return struct).
+        :returns: the outcome, or ``None`` for an abandoned call.
+        :raises ProtocolError: if the FD count is invalid or fewer FDs arrived.
+        """
+        body_decoder = xdr.Decoder(payload)
+        count = xdr.UINT.decode(body_decoder)
+        if count > types.VIR_NET_MESSAGE_NUM_FDS_MAX:
+            self.drain_fds()
+            raise ProtocolError(
+                f"reply carries {count} file descriptors "
+                f"(maximum {types.VIR_NET_MESSAGE_NUM_FDS_MAX})"
+            )
+
+        if len(self._incoming_fds) < count:
+            got = len(self._incoming_fds)
+            self.drain_fds()
+            raise ProtocolError(f"reply expected {count} file descriptors, got {got}")
+
+        received = tuple(self._incoming_fds[:count])
+        del self._incoming_fds[:count]
+        body = body_decoder.read(body_decoder.remaining)
+        return self._complete(header, body, received)
 
     def _complete(
-        self, header: types.VirNetMessageHeader, payload: bytes
+        self,
+        header: types.VirNetMessageHeader,
+        payload: bytes,
+        fds: tuple[int, ...] = (),
     ) -> Completed | None:
         """Match a reply to its call and decode it.
 
         :param header: the reply's header.
         :param payload: the reply's body.
+        :param fds: file descriptors received with the reply.
         :returns: the outcome, or ``None`` for the late reply of an abandoned call.
         :raises ProtocolError: if no call is waiting for this serial.
         """
         if header.serial in self._abandoned:
+            close_fds(fds)
             self._abandoned.discard(header.serial)
             return None
 
         procedure = self._pending.pop(header.serial, None)
         if procedure is None:
+            close_fds(fds)
             raise ProtocolError(f"reply to unknown serial {header.serial}")
 
         if header.status == types.VirNetMessageStatus.ERROR:
+            close_fds(fds)
             return Completed(
                 header.serial, error=_to_exception(xdr.decode(ERROR_TYPE, payload))
             )
+
         if procedure.ret is None:
-            return Completed(header.serial)
-        return Completed(header.serial, xdr.decode(_return_type(procedure), payload))
+            return Completed(header.serial, fds=fds)
+
+        try:
+            decoded = xdr.decode(_return_type(procedure), payload)
+        except Exception:
+            close_fds(fds)
+            raise
+
+        return Completed(header.serial, decoded, fds=fds)
 
     def _record_event(self, header: types.VirNetMessageHeader, payload: bytes) -> None:
         """Decode a pushed event and queue it; unknown events are dropped.
@@ -361,6 +466,7 @@ class Session:
         procedure = PROCEDURES.get(header.proc)
         if procedure is None or procedure.message is None:
             return
+
         message = xdr.decode(xdr.StructType(procedure.message), payload)
         self._events.append(ServerEvent(procedure, message))
 

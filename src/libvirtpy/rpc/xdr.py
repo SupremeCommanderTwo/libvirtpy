@@ -135,6 +135,7 @@ class Decoder:
         padding = self.read(-count % 4)
         if padding.strip(b"\0"):
             raise XdrError("padding is not zero")
+
         return data
 
 
@@ -190,7 +191,8 @@ class _Boolean:
         :param encoder: where to write.
         :param value: the boolean.
         """
-        encoder.pack(">I", 1 if value else 0)
+        flag = 1 if value else 0
+        encoder.pack(">I", flag)
 
     def decode(self, decoder: Decoder) -> bool:
         """Read the boolean.
@@ -202,6 +204,7 @@ class _Boolean:
         number = decoder.unpack(">I")
         if number > 1:
             raise XdrError(f"{number} is not a boolean")
+
         return bool(number == 1)
 
 
@@ -230,6 +233,7 @@ class String:
         data = value.encode("utf-8")
         if len(data) > self.maximum:
             raise XdrError(f"string of {len(data)} bytes, maximum {self.maximum}")
+
         encoder.pack(">I", len(data))
         encoder.write_opaque(data)
 
@@ -243,6 +247,7 @@ class String:
         length = decoder.unpack(">I")
         if length > self.maximum:
             raise XdrError(f"string of {length} bytes, maximum {self.maximum}")
+
         data = decoder.read_opaque(length)
         try:
             return data.decode("utf-8")
@@ -265,6 +270,7 @@ class FixedOpaque:
         """
         if len(value) != self.size:
             raise XdrError(f"need {self.size} bytes, got {len(value)}")
+
         encoder.write_opaque(bytes(value))
 
     def decode(self, decoder: Decoder) -> bytes:
@@ -291,6 +297,7 @@ class VarOpaque:
         """
         if len(value) > self.maximum:
             raise XdrError(f"{len(value)} bytes, maximum {self.maximum}")
+
         encoder.pack(">I", len(value))
         encoder.write_opaque(bytes(value))
 
@@ -304,6 +311,7 @@ class VarOpaque:
         length = decoder.unpack(">I")
         if length > self.maximum:
             raise XdrError(f"{length} bytes, maximum {self.maximum}")
+
         return decoder.read_opaque(length)
 
 
@@ -323,6 +331,7 @@ class Array:
         """
         if len(value) > self.maximum:
             raise XdrError(f"{len(value)} items, maximum {self.maximum}")
+
         encoder.pack(">I", len(value))
         for item in value:
             self.item.encode(encoder, item)
@@ -338,6 +347,7 @@ class Array:
         count = decoder.unpack(">I")
         if count > self.maximum or count > decoder.remaining:
             raise XdrError(f"{count} items, maximum {self.maximum}")
+
         return [self.item.decode(decoder) for _ in range(count)]
 
 
@@ -357,6 +367,7 @@ class FixedArray:
         """
         if len(value) != self.size:
             raise XdrError(f"need {self.size} items, got {len(value)}")
+
         for item in value:
             self.item.encode(encoder, item)
 
@@ -381,7 +392,8 @@ class OptionalOf:
         :param encoder: where to write.
         :param value: the value, or ``None``.
         """
-        encoder.pack(">I", 0 if value is None else 1)
+        present = 0 if value is None else 1
+        encoder.pack(">I", present)
         if value is not None:
             self.item.encode(encoder, value)
 
@@ -395,6 +407,7 @@ class OptionalOf:
         flag = decoder.unpack(">I")
         if flag > 1:
             raise XdrError(f"{flag} is not an optional flag")
+
         return self.item.decode(decoder) if flag else None
 
 
@@ -522,6 +535,7 @@ class UnionType:
         """
         if discriminant not in self.cls.xdr_arms:
             raise XdrError(f"no union arm for {discriminant}")
+
         return self.cls.xdr_arms[discriminant]
 
 
@@ -549,4 +563,5 @@ def decode(xdr_type: XdrType, data: bytes) -> Any:
     value = xdr_type.decode(decoder)
     if decoder.remaining:
         raise XdrError(f"{decoder.remaining} bytes left after the value")
+
     return value

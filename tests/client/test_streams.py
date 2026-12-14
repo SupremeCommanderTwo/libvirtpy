@@ -1,6 +1,7 @@
 """Data streams: download, upload, console and screenshot, sync and async."""
 
 import asyncio
+import contextlib
 import io
 import threading
 import time
@@ -8,9 +9,10 @@ import time
 import pytest
 
 from libvirtpy.client import AsyncLibvirtClient, LibvirtClient
+from libvirtpy.rpc import stream as rpc_stream
 from libvirtpy.rpc.errors import LibvirtError
 from libvirtpy.rpc.protocol import procedures, types
-from libvirtpy.rpc.session import ConnectionLostError, Session
+from libvirtpy.rpc.session import ConnectionLostError, Session, StreamEvent
 from tests.helpers.running_server import RunningServer
 
 
@@ -320,3 +322,63 @@ def test_async_error_in_a_download_is_raised() -> None:
             asyncio.run(scenario())
     finally:
         server.close()
+
+
+def test_stream_close_bounds_total_wait_when_data_keeps_arriving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rpc_stream, "CLOSE_TIMEOUT_SECONDS", 0.05)
+
+    class _NoopSyncRpc:
+        def finish_stream(self, _serial: int) -> None:
+            pass
+
+        def abort_stream(self, _serial: int) -> None:
+            pass
+
+    s = rpc_stream.RemoteStream(_NoopSyncRpc(), "write")  # type: ignore[arg-type]
+    s.serial = 1
+    stop = False
+
+    def flood() -> None:
+        while not stop:
+            s.deliver(StreamEvent(1, "data", b"x"))
+            time.sleep(0.01)
+
+    t = threading.Thread(target=flood, daemon=True)
+    t.start()
+    started = time.monotonic()
+    try:
+        s.close()
+        assert time.monotonic() - started < 0.5
+    finally:
+        stop = True
+        t.join(timeout=1.0)
+
+    class _NoopAsyncRpc:
+        async def finish_stream(self, _serial: int) -> None:
+            pass
+
+        async def abort_stream(self, _serial: int) -> None:
+            pass
+
+    async def run_async() -> None:
+        astream = rpc_stream.AsyncRemoteStream(_NoopAsyncRpc(), "write")  # type: ignore[arg-type]
+        astream.serial = 1
+
+        async def async_flood() -> None:
+            for _ in range(20):
+                astream.deliver(StreamEvent(1, "data", b"x"))
+                await asyncio.sleep(0.01)
+
+        task = asyncio.create_task(async_flood())
+        t0 = time.monotonic()
+        try:
+            await astream.close()
+            assert time.monotonic() - t0 < 0.5
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run_async())

@@ -7,7 +7,9 @@ from uuid import uuid4
 
 from libvirtpy.client.transport import Handle, Request
 from libvirtpy.client.types import DomainState
+from libvirtpy.rpc import typed_params
 from libvirtpy.rpc.protocol.procedures import PROCEDURES
+from libvirtpy.rpc.typed_params import TypedValue
 from libvirtpy.xml._base import LibvirtXmlModel
 from libvirtpy.xml.storage import Pool, Volume
 
@@ -108,9 +110,11 @@ def _key_of(model: LibvirtXmlModel) -> str:
 def _handle_of(model: LibvirtXmlModel) -> Handle:
     uuid_text = getattr(model, "uuid", None)
     name = getattr(model, "name", None)
+    handle_name = name if isinstance(name, str) else str(uuid_text)
+    handle_uuid = uuid_text if isinstance(uuid_text, str) else None
     return Handle(
-        name=name if isinstance(name, str) else str(uuid_text),
-        uuid=uuid_text if isinstance(uuid_text, str) else None,
+        name=handle_name,
+        uuid=handle_uuid,
         id=getattr(model, "id", None),
     )
 
@@ -164,4 +168,15 @@ def _int(arguments: Arguments, name: str) -> int:
     value = arguments[name]
     if not isinstance(value, int):
         raise TypeError(f"{name} must be a number, got {value!r}")
+
     return value
+
+
+def _typed_params_map(raw: object) -> dict[str, TypedValue]:
+    if isinstance(raw, list):
+        return typed_params.from_wire(raw)
+
+    if isinstance(raw, dict):
+        return dict(raw)
+
+    raise TypeError(f"expected typed parameters, got {raw!r}")

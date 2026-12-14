@@ -44,8 +44,10 @@ def _bool_parser(true_word: str, false_word: str) -> Callable[[object], bool]:
         """
         if isinstance(value, bool):
             return value
+
         if isinstance(value, str) and value in words:
             return words[value]
+
         raise ValueError(f"expected {true_word!r} or {false_word!r}, got {value!r}")
 
     return parse
@@ -93,6 +95,7 @@ def _empty_to_none(value: object) -> object:
     """
     if value == "":
         return None
+
     return value
 
 
@@ -179,6 +182,7 @@ def size_to_bytes(value: int, unit: SizeUnit) -> int:
     is_decimal = len(normalized) == 2 and normalized.endswith("b")  # "kb", "mb"...
     if is_decimal:
         return value * _DECIMAL_FACTORS[prefix]
+
     return value * _BINARY_FACTORS[prefix]
 
 

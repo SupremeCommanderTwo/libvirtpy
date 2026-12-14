@@ -51,6 +51,7 @@ def main() -> int:
         drifted = not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != text
         if drifted:
             print("typed hints are out of date; run tools/gen_typed_params.py")
+
         return 1 if drifted else 0
 
     OUTPUT.write_text(text, encoding="utf-8")
@@ -98,6 +99,7 @@ def collect_hints() -> dict[str, int]:
             if declared:
                 code = WIRE_TYPES[declared.group(1).lower()]
                 found.setdefault(match["name"], set()).add(code)
+
     return {name: next(iter(codes)) for name, codes in found.items() if len(codes) == 1}
 
 

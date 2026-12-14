@@ -41,6 +41,13 @@ def wait_for(condition: Callable[[], object], seconds: float = 3.0) -> None:
     assert condition()
 
 
+async def wait_for_async(condition: Callable[[], object], seconds: float = 3.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert condition()
+
+
 def test_without_the_option_a_lost_connection_stays_lost(
     server: RunningServer,
 ) -> None:
@@ -140,13 +147,10 @@ def test_async_subscription_goes_on_after_a_reconnect(server: RunningServer) -> 
             await AsyncLibvirtClient.open(uri_of(server), **FAST) as client,
             await client.events() as events,
         ):
-            while len(server.daemon.registered) < 1:
-                await asyncio.sleep(0.01)
+            await wait_for_async(lambda: len(server.daemon.registered) >= 1)
             server.drop_connections()
-            while len(server.daemon.registered) < 2:
-                await asyncio.sleep(0.01)
-            while events.reconnects < 1:
-                await asyncio.sleep(0.01)
+            await wait_for_async(lambda: len(server.daemon.registered) >= 2)
+            await wait_for_async(lambda: events.reconnects >= 1)
 
             server.daemon.push_lifecycle(
                 max(server.daemon.registered), "after", event=2

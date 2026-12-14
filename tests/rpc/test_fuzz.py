@@ -6,13 +6,18 @@ arrive, the library may only raise its own errors (``LibvirtPyError``), never an
 """
 
 import contextlib
+import errno
+import os
 import random
 import time
 
 import pytest
 
 from libvirtpy.errors import LibvirtPyError
-from libvirtpy.rpc import xdr
+from libvirtpy.rpc import typed_params, xdr
+from libvirtpy.rpc._fds import close_fds, tail_after_sendmsg
+from libvirtpy.rpc.cpumap import from_cpumap, to_cpumap
+from libvirtpy.rpc.errors import AuthFailedError
 from libvirtpy.rpc.procedure import Procedure
 from libvirtpy.rpc.protocol import procedures, types
 from libvirtpy.rpc.sasl import (
@@ -20,8 +25,9 @@ from libvirtpy.rpc.sasl import (
     SaslCredentials,
     Scram,
     parse_mechanisms,
+    sasl_exchange,
 )
-from libvirtpy.rpc.session import Session
+from libvirtpy.rpc.session import ProtocolError, Session
 from libvirtpy.rpc.uri import parse_uri
 
 ROUNDS = 400
@@ -210,3 +216,196 @@ def test_mutated_replies_of_every_procedure_only_raise_our_errors(seed: int) -> 
         for _ in range(12):
             with contextlib.suppress(LibvirtPyError):
                 xdr.decode(reply_type, mutate(generator, valid))
+
+
+def _is_fd_closed(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError as exc:
+        return exc.errno == errno.EBADF
+
+    return False
+
+
+def _reply_with_fds_packet(
+    serial: int,
+    declared_count: int,
+    payload: bytes,
+    *,
+    error: bool = False,
+) -> bytes:
+    status = types.VirNetMessageStatus.ERROR if error else types.VirNetMessageStatus.OK
+    header = types.VirNetMessageHeader(
+        prog=types.REMOTE_PROGRAM,
+        vers=types.REMOTE_PROTOCOL_VERSION,
+        proc=procedures.DOMAIN_OPEN_GRAPHICS_FD.number,
+        type=types.VirNetMessageType.REPLY_WITH_FDS,
+        serial=serial,
+        status=status,
+    )
+    body = (
+        xdr.encode(xdr.StructType(types.VirNetMessageHeader), header)
+        + xdr.encode(xdr.UINT, declared_count)
+        + payload
+    )
+    return (4 + len(body)).to_bytes(4, "big") + body
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_hostile_reply_with_fds_never_leaks_fds(seed: int) -> None:
+    generator = random.Random(seed)
+    args = types.DomainOpenGraphicsFdArgs(
+        dom=types.NonnullDomain(name="vm", uuid=b"\x01" * 16, id=1),
+        idx=0,
+        flags=0,
+    )
+
+    for _ in range(120):
+        session = Session()
+        serial, _ = session.call(procedures.DOMAIN_OPEN_GRAPHICS_FD, args, fds=0)
+        provided_count = generator.randrange(0, 4)
+        fds = [os.open(os.devnull, os.O_RDONLY) for _ in range(provided_count)]
+
+        declared_count = generator.choice([0, 1, 2, 3, 5, 32, 33, 0x7FFFFFFF])
+        is_error = generator.random() < 0.25
+        packet = _reply_with_fds_packet(
+            serial,
+            declared_count,
+            random_bytes(generator, 48),
+            error=is_error,
+        )
+        if generator.random() < 0.35:
+            packet = mutate(generator, packet)
+
+        try:
+            events = session.feed(packet, fds=fds)
+            for event in events:
+                if event.error is None:
+                    close_fds(event.fds)
+        except LibvirtPyError:
+            pass
+        finally:
+            session.drain_fds()
+
+        for fd in fds:
+            assert _is_fd_closed(fd), f"FD {fd} leaked during REPLY_WITH_FDS fuzz"
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_typed_params_and_cpumap_fuzzing(seed: int) -> None:
+    generator = random.Random(seed)
+    known_names = ["bandwidth", "migrate_disks", "hard_limit", "weight", "unknown_k"]
+
+    for _ in range(200):
+        raw_params: dict[str, object] = {}
+        for _ in range(generator.randrange(0, 6)):
+            key = generator.choice(known_names)
+            raw_params[key] = generator.choice(
+                [True, False, 0, -5, 42, 1.5, "abc", ["vda", "vdb"], object()]
+            )
+
+        with contextlib.suppress(TypeError):
+            wire = typed_params.to_wire_many(raw_params)  # type: ignore[arg-type]
+            decoded = typed_params.from_wire(wire)
+            assert isinstance(decoded, dict)
+
+        cpus = [generator.randrange(-2, 64) for _ in range(generator.randrange(0, 10))]
+        if any(c < 0 for c in cpus):
+            with pytest.raises(ValueError, match="not negative"):
+                to_cpumap(cpus)
+        else:
+            assert from_cpumap(to_cpumap(cpus)) == sorted(set(cpus))
+
+
+def test_tail_after_sendmsg_and_excess_fds_guard() -> None:
+    with pytest.raises(BrokenPipeError):
+        tail_after_sendmsg(0, b"payload")
+
+    assert tail_after_sendmsg(3, b"payload") == b"load"
+    assert tail_after_sendmsg(7, b"payload") == b""
+
+    session = Session()
+    args = types.DomainOpenGraphicsFdArgs(
+        dom=types.NonnullDomain(name="vm", uuid=b"\x01" * 16, id=1),
+        idx=0,
+        flags=0,
+    )
+    serial, _ = session.call(procedures.DOMAIN_OPEN_GRAPHICS_FD, args, fds=0)
+    r_fd, w_fd = os.pipe()
+    try:
+        bad = _reply_with_fds_packet(serial, 33, b"")
+        with pytest.raises(ProtocolError, match="maximum 32"):
+            session.feed(bad, fds=(r_fd,))
+        assert _is_fd_closed(r_fd)
+    finally:
+        close_fds([w_fd])
+
+
+def test_sasl_exchange_refuses_repeated_incomplete_steps() -> None:
+    import base64
+    import hashlib
+    import hmac
+
+    creds = SaslCredentials("user", "password")
+    steps = sasl_exchange(creds, "host")
+    proc, _ = next(steps)
+    assert proc is procedures.AUTH_SASL_INIT
+
+    proc, start_args = steps.send(types.AuthSaslInitRet(mechlist="SCRAM-SHA-256"))
+    assert proc is procedures.AUTH_SASL_START
+    assert isinstance(start_args, types.AuthSaslStartArgs)
+
+    client_first_text = bytes(b & 0xFF for b in start_args.data).decode()
+    bare = client_first_text.removeprefix("n,,")
+    client_nonce = dict(p.split("=", 1) for p in bare.split(","))["r"]
+
+    salt = b"fixed-salt"
+    nonce = client_nonce + "server"
+    server_first = f"r={nonce},s={base64.b64encode(salt).decode()},i=4096"
+    salted = hashlib.pbkdf2_hmac("sha256", b"password", salt, 4096)
+    without_proof = f"c=biws,r={nonce}"
+    auth_msg = f"{bare},{server_first},{without_proof}".encode()
+    server_key = hmac.new(salted, b"Server Key", "sha256").digest()
+    server_sig = base64.b64encode(
+        hmac.new(server_key, auth_msg, "sha256").digest()
+    ).decode()
+    server_final = f"v={server_sig}".encode()
+
+    proc, _ = steps.send(
+        types.AuthSaslStartRet(
+            complete=0,
+            nil=0,
+            data=[b if b < 128 else b - 256 for b in server_first.encode()],
+        )
+    )
+    assert proc is procedures.AUTH_SASL_STEP
+
+    proc, _ = steps.send(
+        types.AuthSaslStepRet(
+            complete=0, nil=0, data=[b if b < 128 else b - 256 for b in server_final]
+        )
+    )
+    assert proc is procedures.AUTH_SASL_STEP
+
+    with pytest.raises(AuthFailedError, match="too many authentication steps"):
+        steps.send(
+            types.AuthSaslStepRet(
+                complete=0,
+                nil=0,
+                data=[b if b < 128 else b - 256 for b in server_final],
+            )
+        )
+
+    mech = Scram(creds, "sha256", nonce=client_nonce)
+    mech.start()
+    mech.step(server_first.encode())
+    mech.step(server_final)
+    with pytest.raises(AuthFailedError, match="after authentication finished"):
+        mech.step(server_final)
+
+    digest = DigestMd5(creds, "host", cnonce="abc")
+    digest._expected_rspauth = "0" * 32
+    digest._stage = 1
+    digest.step(b"rspauth=" + b"0" * 32)
+    with pytest.raises(AuthFailedError, match="after authentication finished"):
+        digest.step(b"rspauth=" + b"0" * 32)

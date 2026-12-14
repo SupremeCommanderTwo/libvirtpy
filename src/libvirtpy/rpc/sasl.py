@@ -154,6 +154,9 @@ class Scram:
         :returns: the client-final message, or nothing after the last check.
         :raises AuthFailedError: if the server's data is wrong.
         """
+        if self._stage >= 2:
+            raise _failure("unexpected SCRAM challenge after authentication finished")
+
         if self._stage == 0:
             self._stage = 1
             return self._client_final(_text(challenge))
@@ -265,6 +268,11 @@ class DigestMd5:
         :returns: the response; empty after the last check.
         :raises AuthFailedError: if the server's data is wrong.
         """
+        if self._stage >= 2:
+            raise _failure(
+                "unexpected DIGEST-MD5 challenge after authentication finished"
+            )
+
         if self._stage == 0:
             self._stage = 1
             return self._respond(_directives(_text(challenge)))
@@ -272,6 +280,7 @@ class DigestMd5:
         rspauth = _directives(_text(challenge)).get("rspauth")
         if rspauth != self._expected_rspauth:
             raise _failure("the server could not prove it knows the password")
+
         self._stage = 2
         return b""
 
@@ -289,6 +298,7 @@ class DigestMd5:
         nonce = challenge.get("nonce")
         if nonce is None:
             raise _failure("the DIGEST-MD5 challenge has no nonce")
+
         user = self._credentials.username
 
         secret = hashlib.md5(
@@ -338,6 +348,7 @@ def choose_mechanism(
     for name, mechanism in candidates:
         if name in offered:
             return mechanism
+
     raise _failure(f"no common SASL mechanism: the server offers {offered}")
 
 
@@ -371,7 +382,12 @@ def sasl_exchange(credentials: SaslCredentials, host: str) -> Generator[SaslCall
     )
     reply = yield procedures.AUTH_SASL_START, start
 
+    steps = 0
     while not reply.complete:
+        steps += 1
+        if steps > 8 or mechanism.finished:
+            raise _failure("the SASL server sent too many authentication steps")
+
         answer = mechanism.step(_from_chars(reply.data))
         step = types.AuthSaslStepArgs(nil=int(answer is None), data=_to_chars(answer))
         reply = yield procedures.AUTH_SASL_STEP, step
@@ -434,6 +450,7 @@ def _iterations(text: str) -> int:
     """
     if not text.isdigit() or not 1 <= int(text) <= MAX_ITERATIONS:
         raise _failure(f"the SCRAM iteration count {text[:12]!r} is not acceptable")
+
     return int(text)
 
 
@@ -446,6 +463,7 @@ def _directives(text: str) -> dict[str, str]:
     found: dict[str, str] = {}
     for key, quoted, plain in re.findall(r'([\w-]+)=(?:"([^"]*)"|([^,]*))', text):
         found.setdefault(key, quoted or plain)
+
     return found
 
 

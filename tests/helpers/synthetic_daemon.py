@@ -129,7 +129,7 @@ class SyntheticDaemon:
             return rpc.stream
 
         if procedure.ret is None:
-            return None
+            return 1 if request.receive_fds else None
         reply = sample(xdr.StructType(procedure.ret), request.procedure)
         xdr.encode(xdr.StructType(procedure.ret), reply)
         return convert_reply(procedure, reply)

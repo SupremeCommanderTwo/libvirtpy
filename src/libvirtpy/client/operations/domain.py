@@ -207,6 +207,7 @@ def get_domain_info(domain: DomainRef) -> Operation[DomainInfo]:
     reply = yield Request("domain_get_info", {"dom": handle})
     if not isinstance(reply, DomainInfo):
         raise TypeError(f"expected DomainInfo, got {reply!r}")
+
     return reply
 
 

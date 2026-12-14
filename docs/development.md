@@ -45,10 +45,16 @@ Prefer boring and obvious over clever and compact.
   not a wall of code. When a run of more than five statements (at any nesting
   level) has no blank line, split it where the purpose changes: validate,
   then compute, then emit; a guard clause at the top is its own block, and so
-  is the final `return`. One multi-line statement (a call with many arguments,
+  is the final `return`. Always leave a blank line after a compound block
+  (`if`, `for`, `while`, `with`, `try`, `match`) before the next sibling
+  statement. Extract inline conditionals (`a if cond else b`) into local
+  variables instead of passing them inside function arguments, and extract
+  helpers rather than writing long compound blocks (`> 14` lines) or deep
+  nesting (`> 3` levels). One multi-line statement (a call with many arguments,
   a comprehension) counts as one. In tests, separate arrange, act and assert,
   and group the assertions by the object they check.
-  `tests/tools/test_code_layout.py` enforces the limit for `src/` and `tools/`.
+  `tests/tools/test_code_layout.py` enforces these layout rules for `src/` and
+  `tools/`.
 - **Public first, helpers last.** A module (or class) reads top-down: the public
   API first, then the private helpers (`_name`) that it calls. Move a helper to
   the end of its module, and a private method to the end of its class. The

@@ -100,7 +100,9 @@ class Generator:
         for item in self.definitions.types:
             if item.name not in self.class_names:
                 continue
+
             blocks.append(self._definition(item))
+
         return "\n\n\n".join(blocks)
 
     def procedures_module(self, drivers: dict[str, str]) -> str:
@@ -148,6 +150,7 @@ class Generator:
         struct = self.by_name.get(struct_name)
         if not isinstance(struct, Struct):
             return []
+
         return [field.type.base for field in struct.fields]
 
     # the types file
@@ -171,10 +174,13 @@ class Generator:
         """
         if isinstance(item, Enum):
             return self._enum(item)
+
         if isinstance(item, Struct):
             return self._struct(item)
+
         if isinstance(item, Union):
             return self._union(item)
+
         raise TypeError(item)
 
     def _enum(self, enum: Enum) -> str:
@@ -191,6 +197,7 @@ class Generator:
         ]
         for name, value in enum.members:
             lines.append(f"    {_member_name(name, prefix)} = {value}")
+
         return "\n".join(lines)
 
     def _struct(self, struct: Struct) -> str:
@@ -262,10 +269,13 @@ class Generator:
         base = self._base_annotation(use)
         if use.shape == "optional":
             return f"{base} | None"
+
         if use.base in ("string", "opaque"):
             return base
+
         if use.shape in ("fixed", "variable"):
             return f"list[{base}]"
+
         return base
 
     def _base_annotation(self, use: TypeUse) -> str:
@@ -276,16 +286,20 @@ class Generator:
         """
         if use.base == "string":
             return "str"
+
         if use.base == "opaque":
             return "bytes"
+
         if use.base in SIMPLE_TYPES:
             return SIMPLE_TYPES[use.base][1]
+
         if use.base in self.class_names:
             return self.class_names[use.base]
 
         typedef = self.by_name.get(use.base)
         if not isinstance(typedef, Typedef):
             raise KeyError(f"unknown type {use.base!r}")
+
         return self._annotation(typedef.declaration.type)
 
     def _descriptor(self, use: TypeUse) -> str:
@@ -296,16 +310,20 @@ class Generator:
         """
         if use.base == "string":
             return f"String({_bound(use.bound)})"
+
         if use.base == "opaque":
             return self._opaque(use)
 
         item = self._base_descriptor(use)
         if use.shape == "optional":
             return f"OptionalOf({item})"
+
         if use.shape == "fixed":
             return f"FixedArray({item}, {use.bound})"
+
         if use.shape == "variable":
             return f"Array({item}, {_bound(use.bound)})"
+
         return item
 
     def _opaque(self, use: TypeUse) -> str:
@@ -316,6 +334,7 @@ class Generator:
         """
         if use.shape == "fixed":
             return f"FixedOpaque({use.bound})"
+
         return f"VarOpaque({_bound(use.bound)})"
 
     def _base_descriptor(self, use: TypeUse) -> str:
@@ -330,13 +349,16 @@ class Generator:
         definition = self.by_name.get(use.base)
         if isinstance(definition, Enum):
             return f"EnumType({self.class_names[use.base]})"
+
         if isinstance(definition, Struct):
             return f"StructType({self.class_names[use.base]})"
 
         if isinstance(definition, Union):
             return f"UnionType({self.class_names[use.base]})"
+
         if isinstance(definition, Typedef):
             return self._descriptor(definition.declaration.type)
+
         raise KeyError(f"unknown type {use.base!r}")
 
     # procedures
@@ -369,6 +391,7 @@ class Generator:
         """
         if struct_name not in self.class_names:
             return None
+
         return self.class_names[struct_name]
 
     def _check_unique_class_names(self) -> None:
@@ -379,6 +402,7 @@ class Generator:
                 raise SystemExit(
                     f"{xdr_name} and {seen[class_name]} are both {class_name}"
                 )
+
             seen[class_name] = xdr_name
 
 
@@ -398,12 +422,14 @@ def main() -> int:
                 drifted or not path.exists() or path.read_text(encoding="utf-8") != text
             )
             continue
+
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(f"wrote {path}")
 
     if drifted:
         print("generated protocol is out of date; run tools/gen_protocol.py")
+
     return 1 if drifted else 0
 
 
@@ -434,6 +460,7 @@ def load_definitions() -> Definitions:
     definitions = Definitions()
     for source in SOURCES:
         definitions.merge(parse(source.read_text(encoding="utf-8"), external))
+
     return definitions
 
 
@@ -450,6 +477,7 @@ def procedure_drivers(generator: Generator) -> dict[str, str]:
             *generator.member_types(f"remote_{name}_ret"),
         ]
         drivers[name] = connection_driver(_proc_name(name), types)
+
     return drivers
 
 
@@ -482,9 +510,11 @@ def connection_driver(proc_name: str, member_types: list[str]) -> str:
     )
     if _is_node_device_procedure(proc_name):
         return "node_device"
+
     for pattern, driver in by_name:
         if re.search(pattern, proc_name):
             return driver
+
     return "hypervisor"
 
 
@@ -498,6 +528,7 @@ def _is_node_device_procedure(proc_name: str) -> bool:
     """
     if not re.search(r"Node.*Device", proc_name):
         return False
+
     hypervisor_ones = (
         "NodeDeviceReset",
         "NodeDeviceReAttach",
@@ -539,7 +570,9 @@ def _proc_name(name: str) -> str:
         word = part.capitalize()
         for pattern, replacement in fixups:
             word = re.sub(pattern, replacement, word, count=1)
+
         words.append(word)
+
     return "".join(words)
 
 
@@ -557,7 +590,9 @@ def _header_constants() -> dict[str, int]:
         match = re.search(rf"#\s*define\s+{name}\s+\(([0-9 +]+)\)", header)
         if match is None:
             raise SystemExit(f"{name} not found in libvirt-host.h")
+
         found[name] = sum(int(part) for part in match.group(1).split("+"))
+
     return found
 
 
@@ -663,6 +698,7 @@ def _class_name(xdr_name: str) -> str:
     """
     if "_" not in xdr_name:
         return xdr_name[0].upper() + xdr_name[1:]
+
     words = xdr_name.removeprefix("remote_").split("_")
     return "".join(word.capitalize() for word in words)
 
@@ -689,7 +725,9 @@ def _common_prefix(names: list[str]) -> str:
     for words in zip(*split, strict=False):
         if len(set(words)) != 1:
             break
+
         shared.append(words[0])
+
     shared = shared[: min(len(parts) for parts in split) - 1]
     return "".join(f"{word}_" for word in shared)
 

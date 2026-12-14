@@ -186,6 +186,7 @@ class Event:
         message = getattr(self.data, "msg", None)
         if self.source != "domain" or self.kind != "lifecycle" or message is None:
             return None
+
         return DomainLifecycle(message.event), int(message.detail)
 
 
@@ -200,6 +201,7 @@ def make_event(server_event: ServerEvent) -> Event | None:
         for prefix in description.prefixes:
             if name.startswith(prefix):
                 return _build(source, name.removeprefix(prefix), server_event.message)
+
     return None
 
 
@@ -223,11 +225,12 @@ def _build(source: str, kind: str, message: Any) -> Event:
     """
     about = _find_object(message)
     uuid_bytes = getattr(about, "uuid", None)
+    uuid_text = _format_uuid(uuid_bytes) if isinstance(uuid_bytes, bytes) else None
     return Event(
         source=source,
         kind=kind,
         name=getattr(about, "name", None),
-        uuid=_format_uuid(uuid_bytes) if isinstance(uuid_bytes, bytes) else None,
+        uuid=uuid_text,
         callback_id=callback_id_of(message),
         data=message,
     )
@@ -243,8 +246,10 @@ def _find_object(message: Any) -> Any:
         value = getattr(message, field.name)
         if type(value).__name__.startswith("Nonnull"):
             return value
+
         if field.name == "msg":
             return _find_object(value)
+
     return None
 
 

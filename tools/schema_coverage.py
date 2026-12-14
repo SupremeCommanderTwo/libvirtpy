@@ -303,6 +303,7 @@ def main() -> int:
 
     for path in _limit(result.unknown, under=under, depth=None):
         print(f"  NOT IN SCHEMA  {path}")
+
     for path in _limit(result.missing, under=under, depth=arguments.depth):
         print(f"  missing        {path}")
 
@@ -346,6 +347,7 @@ def _add_define(grammar: Grammar, define: etree._Element) -> None:
     if define.get("combine") is None:
         grammar.defines[name] = [define]
         return
+
     grammar.defines.setdefault(name, []).append(define)
 
 
@@ -369,6 +371,7 @@ def _include(include: etree._Element, base_dir: Path, grammar: Grammar) -> None:
 
     for name, bodies in included.defines.items():
         grammar.defines.setdefault(name, []).extend(bodies)
+
     grammar.starts.extend(included.starts)
 
 
@@ -387,11 +390,13 @@ def _pattern_name(pattern: etree._Element, *, element: bool) -> str | None:
         name_child = pattern.find(_rng("name"))
         if name_child is None or name_child.text is None:
             return None
+
         local_name = name_child.text.strip()
 
     namespace = _inherited_namespace(pattern) if element else pattern.get("ns", "")
     if ":" in local_name or not namespace:
         return local_name
+
     return f"{{{namespace}}}{local_name}"
 
 
@@ -406,7 +411,9 @@ def _inherited_namespace(pattern: etree._Element) -> str:
         namespace = node.get("ns")
         if namespace is not None:
             return namespace
+
         node = node.getparent()
+
     return ""
 
 
@@ -427,39 +434,78 @@ def _collect_model_paths(
         return
 
     for field_name, field_info in model.model_fields.items():
-        if field_name in model.__xml_field_validators__:
-            # A field with its own XML reader takes arbitrary children, like
-            # the schema's <anyName/>: ``Metadata.elements``.
-            paths.add(f"{path}/*")
-            continue
+        _collect_field_paths(model, field_name, field_info, path, paths, active_models)
 
-        entity = extract_field_xml_entity_info(field_info)
-        submodels = list(_submodels(field_info.annotation))
-        if entity is None and not submodels:
-            continue  # element text
 
-        if entity is not None and entity.location == EntityLocation.ATTRIBUTE:
-            paths.add(f"{path}/@{entity.path or field_name}")
-            continue
+def _collect_field_paths(
+    model: type[LibvirtXmlModel],
+    field_name: str,
+    field_info: typing.Any,
+    path: str,
+    paths: set[str],
+    active_models: frozenset[type[LibvirtXmlModel]],
+) -> None:
+    """Collect normalized schema paths contributed by one model field.
 
-        tags = [entity.path] if entity is not None and entity.path else []
-        if not tags:
-            tags = [str(submodel.__xml_tag__) for submodel in submodels]
+    :param model: owner model class.
+    :param field_name: Python field name.
+    :param field_info: Pydantic field metadata.
+    :param path: current parent XML path.
+    :param paths: set populated in place.
+    :param active_models: ancestors already being expanded.
+    """
+    if field_name in model.__xml_field_validators__:
+        # A field with its own XML reader takes arbitrary children, like
+        # the schema's <anyName/>: ``Metadata.elements``.
+        paths.add(f"{path}/*")
+        return
 
-        for plain_tag in tags:
-            tag = _qualified_tag(plain_tag, entity, submodels, model)
-            if f"/{tag}/" in f"{path}/":
-                # A recursive structure (<backingStore> in <backingStore>, or
-                # <source><dataStore><source>) is not expanded again, like the
-                # schema side does.
-                continue
+    entity = extract_field_xml_entity_info(field_info)
+    submodels = list(_submodels(field_info.annotation))
+    if entity is None and not submodels:
+        return  # element text
 
-            element_path = f"{path}/{tag}"
-            paths.add(element_path)
-            for submodel in submodels:
-                _collect_model_paths(
-                    submodel, element_path, paths, active_models | {model}
-                )
+    if entity is not None and entity.location == EntityLocation.ATTRIBUTE:
+        paths.add(f"{path}/@{entity.path or field_name}")
+        return
+
+    tags = [entity.path] if entity is not None and entity.path else []
+    if not tags:
+        tags = [str(submodel.__xml_tag__) for submodel in submodels]
+
+    for plain_tag in tags:
+        _expand_tag_paths(
+            model, plain_tag, entity, submodels, path, paths, active_models
+        )
+
+
+def _expand_tag_paths(
+    model: type[LibvirtXmlModel],
+    plain_tag: str,
+    entity: XmlEntityInfoP | None,
+    submodels: list[type[LibvirtXmlModel]],
+    path: str,
+    paths: set[str],
+    active_models: frozenset[type[LibvirtXmlModel]],
+) -> None:
+    """Add one tag's path and recurse into its child models.
+
+    :param model: parent model class.
+    :param plain_tag: unqualified element tag.
+    :param entity: pydantic-xml entity metadata.
+    :param submodels: child XML models referenced by the field.
+    :param path: parent XML path.
+    :param paths: set populated in place.
+    :param active_models: ancestors already being expanded.
+    """
+    tag = _qualified_tag(plain_tag, entity, submodels, model)
+    if f"/{tag}/" in f"{path}/":
+        return
+
+    element_path = f"{path}/{tag}"
+    paths.add(element_path)
+    for submodel in submodels:
+        _collect_model_paths(submodel, element_path, paths, active_models | {model})
 
 
 def _qualified_tag(
@@ -482,6 +528,7 @@ def _qualified_tag(
     prefix = entity.ns if entity is not None else None
     for submodel in submodels:
         prefix = prefix or submodel.__xml_ns__
+
     if not prefix:
         return tag
 
@@ -490,6 +537,7 @@ def _qualified_tag(
     for namespace_map in namespace_maps:
         if namespace_map is not None and prefix in namespace_map:
             return f"{{{namespace_map[prefix]}}}{tag}"
+
     return tag
 
 
@@ -526,6 +574,7 @@ def _limit(paths: set[str], *, under: str, depth: int | None) -> list[str]:
     if depth is not None:
         base_depth = under.count("/")
         selected = [path for path in selected if path.count("/") - base_depth <= depth]
+
     return sorted(selected)
 
 

@@ -11,11 +11,17 @@ from libvirtpy.client.subscribing import (
     plan_subscription,
 )
 from libvirtpy.client.transport import Request
-from libvirtpy.client.wire import PROCEDURES_BY_NAME, convert_arguments, convert_reply
+from libvirtpy.client.wire import (
+    channel_key,
+    convert_arguments,
+    convert_reply,
+    is_reconnecting,
+    prepare_call,
+    unwrap_fd_reply,
+)
 from libvirtpy.rpc.aio import AsyncRpc
-from libvirtpy.rpc.errors import ErrorNumber, NotSupportedError
 from libvirtpy.rpc.options import ConnectionOptions
-from libvirtpy.rpc.procedure import Driver
+from libvirtpy.rpc.procedure import Driver, Procedure
 from libvirtpy.rpc.protocol import procedures
 from libvirtpy.rpc.remote_aio import connect_remote_async
 from libvirtpy.rpc.sasl import SaslCredentials
@@ -92,21 +98,49 @@ class AsyncWireTransport:
         :raises NotSupportedError: if the procedure does not exist.
         :raises LibvirtError: if the daemon reports an error.
         """
-        procedure = PROCEDURES_BY_NAME.get(request.procedure)
-        if procedure is None:
-            raise NotSupportedError(
-                f"{request.procedure} is not a libvirt procedure",
-                code=ErrorNumber.NO_SUPPORT,
-            )
-
-        args = convert_arguments(procedure, request.arguments)
+        procedure, args = prepare_call(request)
         channel = await self._channel(procedure.driver)
         if request.stream is not None:
             stream = AsyncRemoteStream(channel, request.stream)
             reply = await channel.call(procedure, args, stream=stream)
             stream.reply = convert_reply(procedure, reply)
             return stream
+
+        if request.fds or request.receive_fds:
+            return await self._call_with_fds(
+                channel,
+                procedure,
+                args,
+                fds=request.fds,
+                receive_fds=request.receive_fds,
+            )
+
         return convert_reply(procedure, await channel.call(procedure, args))
+
+    async def _call_with_fds(
+        self,
+        channel: AsyncRpc,
+        procedure: Procedure[object, object],
+        args: object,
+        *,
+        fds: tuple[int, ...],
+        receive_fds: bool,
+    ) -> object:
+        """Send an async RPC that passes or receives UNIX file descriptors.
+
+        :param channel: channel to the daemon that serves ``procedure``.
+        :param procedure: the procedure to invoke.
+        :param args: converted XDR argument struct.
+        :param fds: outbound file descriptors.
+        :param receive_fds: whether to read inbound FDs from the reply.
+        :returns: the converted reply, or the single received FD when ``ret`` is none.
+        """
+        if not receive_fds:
+            reply = await channel.call(procedure, args, fds=fds)
+            return convert_reply(procedure, reply)
+
+        reply, received = await channel.call(procedure, args, fds=fds, return_fds=True)
+        return unwrap_fd_reply(procedure, reply, received)
 
     async def subscribe(
         self,
@@ -136,6 +170,7 @@ class AsyncWireTransport:
         except Exception:
             await subscription.close()
             raise
+
         return subscription
 
     async def close(self) -> None:
@@ -143,8 +178,10 @@ class AsyncWireTransport:
         self._closed = True
         for task in list(self._restoring):
             task.cancel()
+
         for channel in set(self._channels.values()):
             await channel.close()
+
         self._channels.clear()
         self._by_path.clear()
 
@@ -161,7 +198,7 @@ class AsyncWireTransport:
         :raises ConnectionLostError: if the transport was closed.
         :raises ConnectionError: if the connection cannot be opened again.
         """
-        key = REMOTE_KEY if self._target.remote else driver
+        key = channel_key(self._target, driver)
         async with self._opening:
             if self._closed:
                 raise ConnectionLostError("the client is closed")
@@ -169,18 +206,12 @@ class AsyncWireTransport:
             channel = self._channels.get(key)
             if channel is None:
                 return await self._opened(driver, key)
-            if channel.failure is None or not self._reconnecting():
+
+            if channel.failure is None or not is_reconnecting(self._options):
                 return channel
 
             await self._forget(channel)
             return await self._reopen(driver, key)
-
-    def _reconnecting(self) -> bool:
-        """Tell whether lost connections are opened again.
-
-        :returns: ``True`` if the options ask for it.
-        """
-        return self._options is not None and self._options.reconnects
 
     async def _opened(self, driver: Driver, key: str) -> AsyncRpc:
         """Open a channel and remember it.
@@ -211,6 +242,7 @@ class AsyncWireTransport:
                 return await self._opened(driver, key)
             except (ConnectionError, OSError) as error:
                 failure = error
+
         raise ConnectionError(
             f"cannot reconnect after {len(waits)} attempts: {failure}"
         ) from failure
@@ -223,6 +255,7 @@ class AsyncWireTransport:
         for table in (self._channels, self._by_path):
             for key in [key for key, value in table.items() if value is channel]:
                 del table[key]
+
         await channel.close()
 
     async def _register(
@@ -239,7 +272,7 @@ class AsyncWireTransport:
         :param handle: the object to limit to, or ``None``.
         :param rpc: the connection.
         """
-        if self._reconnecting():
+        if is_reconnecting(self._options):
             rpc.when_lost(
                 lambda _error: self._restore_later(subscription, plan, handle)
             )
@@ -310,6 +343,7 @@ class AsyncWireTransport:
         except BaseException:
             await rpc.close()  # do not leave the reader task and ssh behind
             raise
+
         self._by_path[key] = rpc
         return rpc
 
@@ -345,4 +379,5 @@ class AsyncWireTransport:
                 return path, await AsyncRpc.connect_unix(path, self._options)
             except OSError as error:
                 failures.append(f"{path}: {error.strerror or error}")
+
         raise ConnectionError("no libvirt socket reachable: " + "; ".join(failures))

@@ -15,6 +15,7 @@ from libvirtpy.client.transport import Handle
 from libvirtpy.rpc.errors import (
     ErrorNumber,
     ExistsError,
+    LibvirtError,
     OperationInvalidError,
 )
 from libvirtpy.xml._shared.storage import Allocation, Capacity
@@ -54,6 +55,7 @@ class StorageActions(FakeState):
             "storage_pool_set_autostart": lambda a: self._set_autostart(
                 self._pools, a, self._no_pool
             ),
+            "connect_find_storage_pool_sources": self._find_pool_sources,
         }
 
     def _volume_actions(self) -> dict[str, Action]:
@@ -169,3 +171,24 @@ class StorageActions(FakeState):
     def _resize_volume(self, arguments: Arguments) -> None:
         volume = self._volume(arguments)
         volume.capacity = Capacity(value=_int(arguments, "capacity"), unit="B")
+
+    def _find_pool_sources(self, arguments: Arguments) -> str:
+        pool_type = _text(arguments, "type")
+        if not pool_type:
+            raise LibvirtError(
+                "pool type must not be empty", code=ErrorNumber.INVALID_ARG
+            )
+        if pool_type == "dir":
+            return (
+                "<sources><source>"
+                "<dir path='/var/lib/libvirt/images'/>"
+                "</source></sources>"
+            )
+        if pool_type == "netfs":
+            return (
+                "<sources><source><host name='nfs.example'/>"
+                "<dir path='/export'/></source></sources>"
+            )
+        if pool_type == "logical":
+            return "<sources><source><name>libvirt_vg</name></source></sources>"
+        return "<sources/>"

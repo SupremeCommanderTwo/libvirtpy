@@ -60,6 +60,7 @@ class RawChildren(LibvirtXmlModel):
         for text in value:
             parsed = etree.fromstring(text)
             element.append_element(StableXmlElement.from_native(parsed))
+
         return element
 
 

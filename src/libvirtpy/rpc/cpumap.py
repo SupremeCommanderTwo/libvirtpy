@@ -18,10 +18,12 @@ def to_cpumap(cpus: Iterable[int], length: int = 0) -> bytes:
     if wanted and wanted[0] < 0:
         raise ValueError(f"CPU numbers are not negative: {wanted[0]}")
 
-    size = max(length, (wanted[-1] // 8 + 1) if wanted else 1)
+    minimum = (wanted[-1] // 8 + 1) if wanted else 1
+    size = max(length, minimum)
     bitmap = bytearray(size)
     for cpu in wanted:
         bitmap[cpu // 8] |= 1 << (cpu % 8)
+
     return bytes(bitmap)
 
 

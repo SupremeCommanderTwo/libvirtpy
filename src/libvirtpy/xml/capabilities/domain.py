@@ -172,6 +172,7 @@ class CustomMode(LibvirtXmlModel, tag="mode"):
             for blockers in self.blockers:
                 if blockers.model == model.value:
                     element.append_element(_as_element(blockers))
+
         return element
 
     @xml_field_serializer("blockers")
@@ -189,6 +190,7 @@ class CustomMode(LibvirtXmlModel, tag="mode"):
         for blockers in value:
             if blockers.model not in model_names:
                 element.append_element(_as_element(blockers))
+
         return element
 
 

@@ -75,6 +75,7 @@ class StableXmlElement(LxmlXmlElement):
             candidate = state.elements[index]
             if candidate.tag != tag:
                 continue
+
             attrib = candidate._state.attrib
             return True, attrib.get(attribute) if attrib is not None else None
 
@@ -98,6 +99,7 @@ class StableXmlElement(LxmlXmlElement):
         """
         if search_mode != SearchMode.UNORDERED:
             return super().find_element(tag, search_mode, look_behind, step_forward)
+
         return self._stable_search(
             tag, look_behind=look_behind, step_forward=step_forward
         )
@@ -153,10 +155,12 @@ class StableXmlElement(LxmlXmlElement):
             candidate = state.elements[index]
             if candidate.tag != tag:
                 continue
+
             # Unlike pydantic-xml, move the match without reordering the others.
             state.elements.insert(state.next_element_idx, state.elements.pop(index))
             if step_forward:
                 state.next_element_idx += 1
+
             return candidate
 
         return None

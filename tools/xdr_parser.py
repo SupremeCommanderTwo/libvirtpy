@@ -131,6 +131,7 @@ def parse(text: str, external: dict[str, int]) -> Definitions:
 
     while not parser.at_end():
         parser.definition()
+
     return parser.definitions
 
 
@@ -170,6 +171,7 @@ class _Parser:
         }
         if keyword not in handlers:
             raise XdrSyntaxError(f"unexpected {keyword!r} at token {self._position}")
+
         handlers[keyword]()
 
     def _constant(self) -> None:
@@ -247,6 +249,7 @@ class _Parser:
         if self._accept("void"):
             self._expect(";")
             return None
+
         declaration = self._declaration()
         self._expect(";")
         return declaration
@@ -262,14 +265,17 @@ class _Parser:
 
         if optional:
             return Declaration(name, TypeUse(base, "optional"))
+
         if self._accept("["):
             size = self._value()
             self._expect("]")
             return Declaration(name, TypeUse(base, "fixed", size))
+
         if self._accept("<"):
             limit = None if self._peek() == ">" else self._value()
             self._expect(">")
             return Declaration(name, TypeUse(base, "variable", limit))
+
         return Declaration(name, TypeUse(base))
 
     def _base_type(self) -> str:
@@ -283,7 +289,9 @@ class _Parser:
             if following in UNSIGNED_TYPES:
                 self._next()
                 return UNSIGNED_TYPES[following]
+
             return "uint"
+
         return BUILTIN_TYPES.get(word, word)
 
     def _value(self) -> int:
@@ -294,10 +302,13 @@ class _Parser:
         word = self._next()
         if word.isdigit():
             return int(word)
+
         if word.lower().startswith("0x"):
             return int(word, 16)
+
         if word in self._constants:
             return self._constants[word]
+
         raise XdrSyntaxError(f"unknown constant {word!r}")
 
     def _next(self) -> str:
@@ -307,6 +318,7 @@ class _Parser:
         """
         if self.at_end():
             raise XdrSyntaxError("unexpected end of file")
+
         token = self._tokens[self._position]
         self._position += 1
         return token
@@ -318,6 +330,7 @@ class _Parser:
         """
         if self.at_end():
             return None
+
         return self._tokens[self._position]
 
     def _accept(self, token: str) -> bool:
@@ -328,6 +341,7 @@ class _Parser:
         """
         if self._peek() != token:
             return False
+
         self._position += 1
         return True
 

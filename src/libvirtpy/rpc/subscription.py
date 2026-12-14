@@ -57,6 +57,7 @@ class EventBuffer:
         """
         if capacity < 1:
             raise ValueError("max_events must be at least 1")
+
         self.dropped = 0
         """How many events were dropped because the reader was too slow."""
 
@@ -72,6 +73,7 @@ class EventBuffer:
         if len(self._events) >= self._capacity:
             self._events.popleft()
             self.dropped += 1
+
         self._events.append(event)
 
     def finish(self, final: Exception | _End) -> None:
@@ -97,8 +99,10 @@ class EventBuffer:
         """
         if self._events:
             return self._events.popleft()
+
         if self._final is None:
             raise LookupError("nothing to take")
+
         return self._final
 
 
@@ -161,6 +165,7 @@ class Subscription:
         """
         if self._closed:
             return False
+
         self._rpc = rpc
         self._ids = []
         self._reconnects += 1
@@ -188,24 +193,30 @@ class Subscription:
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     raise TimeoutError("no event arrived in time")
+
                 self._ready.wait(remaining)
+
             item = self._buffer.take()
 
         if isinstance(item, Exception):
             raise item
+
         if isinstance(item, _End):
             raise StopIteration
+
         return item
 
     def close(self) -> None:
         """Stop the subscription: the daemon stops sending, iteration ends."""
         if self._closed:
             return
+
         self._closed = True
 
         for callback_id in self._ids:
             self._rpc.remove_listener(callback_id)
             self._deregister_one(callback_id)
+
         self._finish(END)
 
     def __iter__(self: SyncSelf) -> SyncSelf:
@@ -335,6 +346,7 @@ class AsyncSubscription:
         """
         if self._closed:
             return False
+
         self._rpc = rpc
         self._ids = []
         self._reconnects += 1
@@ -360,23 +372,28 @@ class AsyncSubscription:
             await asyncio.wait_for(self._until_ready(), timeout)
         except TimeoutError:
             raise TimeoutError("no event arrived in time") from None
+
         item = self._buffer.take()
 
         if isinstance(item, Exception):
             raise item
+
         if isinstance(item, _End):
             raise StopAsyncIteration
+
         return item
 
     async def close(self) -> None:
         """Stop the subscription: the daemon stops sending, iteration ends."""
         if self._closed:
             return
+
         self._closed = True
 
         for callback_id in self._ids:
             self._rpc.remove_listener(callback_id)
             await self._deregister_one(callback_id)
+
         self._finish(END)
 
     def __aiter__(self: AsyncSelf) -> AsyncSelf:

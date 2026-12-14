@@ -66,10 +66,13 @@ def parse_uri(uri: str) -> ConnectionTarget:
 
     if driver not in HYPERVISOR_DAEMONS:
         raise ValueError(f"unknown libvirt driver {driver!r} in {uri!r}")
+
     if transport not in (*LOCAL_TRANSPORTS, *REMOTE_TRANSPORTS):
         raise NotImplementedError(f"transport {transport!r} is not supported")
+
     if transport in REMOTE_TRANSPORTS and not parsed.hostname:
         raise ValueError(f"{uri!r} needs a host for the {transport} transport")
+
     if transport in LOCAL_TRANSPORTS and parsed.hostname:
         raise ValueError(f"{uri!r} names a host but no remote transport")
 

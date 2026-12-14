@@ -1,45 +1,38 @@
 """The fake daemon: dispatch of requests to the actions of each area."""
 
+from contextlib import suppress
+
+from libvirtpy.client.testing._block import BlockActions
 from libvirtpy.client.testing._common import (
     _PCI_DEVICE,
     Action,
     _check_against_protocol,
-    _Entry,
 )
 from libvirtpy.client.testing._domains import DomainActions
+from libvirtpy.client.testing._migration import MigrationActions
 from libvirtpy.client.testing._objects import ObjectActions
 from libvirtpy.client.testing._storage import StorageActions
 from libvirtpy.client.transport import Request
 from libvirtpy.rpc.errors import (
     ErrorNumber,
+    LibvirtError,
     NotSupportedError,
 )
-from libvirtpy.xml.domain import Domain
-from libvirtpy.xml.interface import HostInterface
-from libvirtpy.xml.network import Network
 from libvirtpy.xml.nodedev import Device
-from libvirtpy.xml.nwfilter import Filter
-from libvirtpy.xml.secret import Secret
-from libvirtpy.xml.snapshot import Snapshot
-from libvirtpy.xml.storage import Pool, Volume
 
 
-class FakeLibvirt(DomainActions, StorageActions, ObjectActions):
+class FakeLibvirt(
+    DomainActions,
+    BlockActions,
+    MigrationActions,
+    StorageActions,
+    ObjectActions,
+):
     """The fake daemon; also the sync ``Transport`` of a ``LibvirtClient``."""
 
     def __init__(self) -> None:
         """Create a daemon with no domains and one host device."""
-        self._next_domain_id = 1
-        self._domains: dict[str, _Entry[Domain]] = {}
-        self._networks: dict[str, _Entry[Network]] = {}
-        self._pools: dict[str, _Entry[Pool]] = {}
-        self._volumes: dict[tuple[str, str], Volume] = {}
-        self._secrets: dict[str, _Entry[Secret]] = {}
-        self._filters: dict[str, _Entry[Filter]] = {}
-        self._interfaces: dict[str, _Entry[HostInterface]] = {}
-        self._devices: dict[str, Device] = {}
-        self._snapshots: dict[tuple[str, str], Snapshot] = {}
-        self._snapshot_count = 0
+        super().__init__()
         self.requests: list[Request] = []
         """Every request served, in order: handy to see what a client sent."""
         self._actions = self._build_actions()
@@ -61,15 +54,34 @@ class FakeLibvirt(DomainActions, StorageActions, ObjectActions):
                 f"the fake daemon does not know {request.procedure}",
                 code=ErrorNumber.NO_SUPPORT,
             )
-        return action(request.arguments)
+        self._current_fds = request.fds
+        try:
+            result = action(request.arguments)
+        finally:
+            self._current_fds = ()
+
+        if request.procedure == "domain_open_graphics_fd" and not isinstance(
+            result, int
+        ):
+            raise LibvirtError(
+                "domain_open_graphics_fd failed to return fd",
+                code=ErrorNumber.INTERNAL_ERROR,
+            )
+        return result
 
     def close(self) -> None:
-        """Close the connection (nothing to do for the fake)."""
+        """Close the connection and any fake graphics sockets."""
+        for sock in self._open_sockets:
+            with suppress(OSError):
+                sock.close()
+        self._open_sockets.clear()
 
     def _build_actions(self) -> dict[str, Action]:
         return {
             **self._connection_actions(),
             **self._domain_actions(),
+            **self._block_actions(),
+            **self._migration_actions(),
             **self._snapshot_actions(),
             **self._network_actions(),
             **self._pool_actions(),

@@ -29,7 +29,7 @@ PROXY_NAMES = [
     "host_interface",
     "node_device",
 ]
-NOT_OPERATIONS = {"open", "close", "events", "lookup"}
+NOT_OPERATIONS = {"open", "close", "events", "lookup", "migrate_domain"}
 REFERENCE = str(uuid.UUID(int=1))  # an object found by UUID: every kind accepts it
 
 

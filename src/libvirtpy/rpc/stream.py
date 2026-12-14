@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import io
 import queue
+import time
 from types import TracebackType
 from typing import Any, Literal, TypeVar
 
@@ -90,6 +91,7 @@ class RemoteStream(io.RawIOBase):
 
         while not self._pending and not self._eof:
             self._take(self._events.get())
+
         if not self._pending:
             return 0
 
@@ -116,12 +118,14 @@ class RemoteStream(io.RawIOBase):
             self._rpc.send_stream_data(
                 self.serial, bytes(view[start : start + CHUNK_SIZE])
             )
+
         return len(view)
 
     def close(self) -> None:
         """End the stream: finish what we send, or give up on what we read."""
         if self.closed:
             return
+
         try:
             self._finish()
         finally:
@@ -140,6 +144,7 @@ class RemoteStream(io.RawIOBase):
         self._eof = True
         if event.kind in ("closed", "error"):
             self._dead = True
+
         if event.error is not None:
             raise event.error
 
@@ -150,6 +155,7 @@ class RemoteStream(io.RawIOBase):
         """
         if self._dead:
             return
+
         self._dead = True
 
         if self.mode == "read" and not self._eof:
@@ -157,12 +163,16 @@ class RemoteStream(io.RawIOBase):
             return
 
         self._rpc.finish_stream(self.serial)
+        deadline = time.monotonic() + CLOSE_TIMEOUT_SECONDS
         with contextlib.suppress(queue.Empty, Exception):
-            while self._events.get(timeout=CLOSE_TIMEOUT_SECONDS).kind not in (
-                "closed",
-                "error",
-            ):
-                pass
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+
+                event = self._events.get(timeout=remaining)
+                if event.kind in ("closed", "error"):
+                    return
 
 
 class AsyncRemoteStream:
@@ -218,6 +228,7 @@ class AsyncRemoteStream:
         self._check_readable()
         while not self._pending and not self._eof:
             self._take(await self._events.get())
+
         data, self._pending = self._pending, b""
         return data
 
@@ -235,15 +246,18 @@ class AsyncRemoteStream:
             await self._rpc.send_stream_data(
                 self.serial, data[start : start + CHUNK_SIZE]
             )
+
         return len(data)
 
     async def close(self) -> None:
         """End the stream: finish what we send, or give up on what we read."""
         if self._closed:
             return
+
         self._closed = True
         if self._dead:
             return
+
         self._dead = True
 
         if self.mode == "read" and not self._eof:
@@ -251,13 +265,16 @@ class AsyncRemoteStream:
             return
 
         await self._rpc.finish_stream(self.serial)
+        deadline = time.monotonic() + CLOSE_TIMEOUT_SECONDS
         with contextlib.suppress(asyncio.TimeoutError, Exception):
             while True:
-                event = await asyncio.wait_for(
-                    self._events.get(), CLOSE_TIMEOUT_SECONDS
-                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+
+                event = await asyncio.wait_for(self._events.get(), remaining)
                 if event.kind in ("closed", "error"):
-                    break
+                    return
 
     def __aiter__(self: AsyncSelf) -> AsyncSelf:
         """Iterate over the pieces the daemon sends.
@@ -275,6 +292,7 @@ class AsyncRemoteStream:
         data = await self.read_chunk()
         if not data:
             raise StopAsyncIteration
+
         return data
 
     async def __aenter__(self: AsyncSelf) -> AsyncSelf:
@@ -319,5 +337,6 @@ class AsyncRemoteStream:
         self._eof = True
         if event.kind in ("closed", "error"):
             self._dead = True
+
         if event.error is not None:
             raise event.error

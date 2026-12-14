@@ -212,6 +212,13 @@ def wait_for(condition: Callable[[], object], seconds: float = 3.0) -> None:
     assert condition()
 
 
+async def wait_for_async(condition: Callable[[], object], seconds: float = 3.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert condition()
+
+
 def test_a_slow_reader_loses_the_oldest_events_not_memory(
     server: RunningServer,
 ) -> None:
@@ -235,12 +242,10 @@ def test_async_slow_reader_loses_the_oldest_events(server: RunningServer) -> Non
             await AsyncLibvirtClient.open(uri_of(server)) as client,
             await client.events(max_events=5) as events,
         ):
-            while not server.daemon.registered:
-                await asyncio.sleep(0.01)
+            await wait_for_async(lambda: server.daemon.registered)
             (callback_id,) = server.daemon.registered
             push_many(server, callback_id, 20)
-            while events.dropped < 15:
-                await asyncio.sleep(0.01)
+            await wait_for_async(lambda: events.dropped >= 15)
 
             names = [(await events.get(timeout=2)).name for _ in range(5)]
             return names, events.dropped

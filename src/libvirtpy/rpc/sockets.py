@@ -99,6 +99,7 @@ def open_channel(
     except BaseException:
         rpc.close()  # do not leave the reader thread and the ssh process behind
         raise
+
     return key, rpc
 
 
@@ -139,12 +140,15 @@ def authentication(
     """
     if types.AuthType.NONE in offered:
         return
+
     if types.AuthType.POLKIT in offered:
         yield procedures.AUTH_POLKIT, None
         return
+
     if types.AuthType.SASL in offered:
         yield from _sasl(target, credentials)
         return
+
     raise _unsupported(offered)
 
 
@@ -163,12 +167,14 @@ def _sasl(
             "the daemon needs SASL credentials: pass sasl=SaslCredentials(...)",
             code=ErrorNumber.AUTH_FAILED,
         )
+
     if not target.protected:
         raise AuthFailedError(
             "SASL over plain TCP needs a security layer, which is not supported; "
             "use qemu+tls:// or qemu+ssh://",
             code=ErrorNumber.AUTH_FAILED,
         )
+
     yield from sasl_exchange(credentials, target.host or "localhost")
 
 
@@ -225,6 +231,7 @@ def _connect_first(
             return path, SyncRpc.connect_unix(path, options)
         except OSError as error:
             failures.append(f"{path}: {error.strerror or error}")
+
     raise ConnectionError("no libvirt socket reachable: " + "; ".join(failures))
 
 
@@ -247,5 +254,6 @@ def _socket_directory(target: ConnectionTarget) -> Path:
     """
     if not target.session:
         return Path("/run/libvirt")
+
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return Path(runtime) / "libvirt"

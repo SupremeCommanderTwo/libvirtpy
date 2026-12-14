@@ -1,5 +1,6 @@
 """Domains and their snapshots."""
 
+import socket
 import time
 
 from libvirtpy.client.testing._common import (
@@ -8,7 +9,6 @@ from libvirtpy.client.testing._common import (
     Action,
     Arguments,
     _device_identity,
-    _Entry,
     _handle_argument,
     _handle_of,
     _int,
@@ -63,6 +63,11 @@ class DomainActions(FakeState):
             "domain_attach_device_flags": self._attach_device,
             "domain_detach_device_flags": self._detach_device,
             "domain_update_device_flags": self._update_device,
+            "domain_open_graphics": self._open_graphics,
+            "domain_open_graphics_fd": self._open_graphics_fd,
+            "domain_fd_associate": self._fd_associate,
+            "domain_create_with_files": self._create_with_files,
+            "domain_create_xml_with_files": self._create_xml_with_files,
         }
 
     def _snapshot_actions(self) -> dict[str, Action]:
@@ -74,9 +79,6 @@ class DomainActions(FakeState):
             "domain_revert_to_snapshot": self._revert_snapshot,
             "domain_snapshot_delete": self._delete_snapshot,
         }
-
-    def _domain(self, arguments: Arguments) -> _Entry[Domain]:
-        return self._get(self._domains, arguments, self._no_domain)
 
     def _list_domains(self, arguments: Arguments) -> list[Handle]:
         return self._list(self._domains, arguments, inactive_is_one=False)
@@ -108,19 +110,6 @@ class DomainActions(FakeState):
             )
         self._run(entry, paused=bool(_int(arguments, "flags") & _START_PAUSED))
 
-    def _run(self, entry: _Entry[Domain], *, paused: bool) -> None:
-        entry.active = True
-        entry.state = DomainState.PAUSED if paused else DomainState.RUNNING
-        entry.model.id = self._next_domain_id
-        self._next_domain_id += 1
-
-    def _stop_domain(self, entry: _Entry[Domain]) -> None:
-        entry.active = False
-        entry.state = DomainState.SHUTOFF
-        entry.model.id = None
-        if entry.transient:
-            del self._domains[_key_of(entry.model)]
-
     def _undefine_domain(self, arguments: Arguments) -> None:
         entry = self._domain(arguments)
         if entry.active:
@@ -142,14 +131,6 @@ class DomainActions(FakeState):
                 "domain is not running", code=ErrorNumber.OPERATION_INVALID
             )
         self._stop_domain(entry)
-
-    def _require_running(self, arguments: Arguments) -> _Entry[Domain]:
-        entry = self._domain(arguments)
-        if not entry.active:
-            raise OperationInvalidError(
-                "domain is not running", code=ErrorNumber.OPERATION_INVALID
-            )
-        return entry
 
     def _suspend_domain(self, arguments: Arguments) -> None:
         entry = self._require_running(arguments)
@@ -174,12 +155,14 @@ class DomainActions(FakeState):
         kib = (
             model.current_memory.to_bytes() // 1024 if model.current_memory else max_kib
         )
+        vcpus = model.vcpu.value if model.vcpu else 1
+        cpu_time_ns = 1_000_000 if entry.active else 0
         return DomainInfo(
             state=entry.state,
             max_memory_kib=max_kib,
             memory_kib=kib,
-            vcpus=model.vcpu.value if model.vcpu else 1,
-            cpu_time_ns=1_000_000 if entry.active else 0,
+            vcpus=vcpus,
+            cpu_time_ns=cpu_time_ns,
         )
 
     def _set_vcpus(self, arguments: Arguments) -> None:
@@ -292,3 +275,29 @@ class DomainActions(FakeState):
         handle = _handle_argument(arguments)
         self._snapshot(arguments)
         del self._snapshots[(handle.parent or "", handle.name)]
+
+    def _open_graphics(self, arguments: Arguments) -> None:
+        self._require_running(arguments)
+        if len(self._current_fds) != 1:
+            raise LibvirtError("expected 1 fd", code=ErrorNumber.INVALID_ARG)
+
+    def _open_graphics_fd(self, arguments: Arguments) -> int:
+        self._require_running(arguments)
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._open_sockets.append(right)
+        return left.detach()
+
+    def _fd_associate(self, arguments: Arguments) -> None:
+        entry = self._domain(arguments)
+        name = _text(arguments, "name")
+        if not self._current_fds:
+            raise LibvirtError("expected at least 1 fd", code=ErrorNumber.INVALID_ARG)
+
+        self._associated_fds[(entry.model.name, name)] = len(self._current_fds)
+
+    def _create_xml_with_files(self, arguments: Arguments) -> Handle:
+        return self._create_domain(arguments)
+
+    def _create_with_files(self, arguments: Arguments) -> Handle:
+        self._start_domain(arguments)
+        return _handle_of(self._domain(arguments).model)

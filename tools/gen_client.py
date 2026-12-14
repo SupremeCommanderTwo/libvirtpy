@@ -55,6 +55,7 @@ class Operation:
         arguments = self.node.args.args
         if not arguments or arguments[0].annotation is None:
             return None
+
         return ast.unparse(arguments[0].annotation)
 
 
@@ -78,6 +79,7 @@ class Flavor:
         """
         if not self.prefix:
             return text
+
         return re.sub(r"\bRemoteStream\b", "AsyncRemoteStream", text)
 
     @classmethod
@@ -89,6 +91,7 @@ class Flavor:
         """
         if is_async:
             return cls("Async", "AsyncClientBase", "async def", "await ")
+
         return cls("", "SyncClientBase", "def", "")
 
 
@@ -106,11 +109,13 @@ def main() -> int:
         if arguments.check:
             drifted = drifted or path.read_text(encoding="utf-8") != text
             continue
+
         path.write_text(text, encoding="utf-8")
         print(f"wrote {path}")
 
     if drifted:
         print("generated clients are out of date; run tools/gen_client.py")
+
     return 1 if drifted else 0
 
 
@@ -125,6 +130,7 @@ def generate() -> dict[Path, str]:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         operations += _operations(tree)
         imports.update(_imports(tree))
+
     return {
         CLIENT_DIRECTORY / "client.py": _render(operations, imports, is_async=False),
         CLIENT_DIRECTORY / "aio.py": _render(operations, imports, is_async=True),
@@ -153,6 +159,7 @@ def _operations(tree: ast.Module) -> list[Operation]:
             raise SystemExit(f"{node.name} must return Operation[...]")
 
         found.append(Operation(node.name, node, ast.unparse(returns.slice)))
+
     return found
 
 
@@ -167,6 +174,7 @@ def _imports(tree: ast.Module) -> dict[str, str]:
         if isinstance(node, ast.ImportFrom) and node.module:
             for alias in node.names:
                 names[alias.asname or alias.name] = node.module
+
     return names
 
 
@@ -239,6 +247,7 @@ def _client_class(
             f"        return {proxy_class}(self, {kind})",
             "",
         ]
+
     return "\n".join(lines).rstrip()
 
 
@@ -281,9 +290,11 @@ def _proxy_class(
         method = _proxy_method_name(operation.name, word)
         if method in seen:
             raise SystemExit(f"duplicate proxy method {proxy}Proxy.{method}")
+
         seen.add(method)
 
         lines += _method(operation, flavor, proxy_method=method)
+
     return "\n".join(lines).rstrip()
 
 
@@ -310,6 +321,7 @@ def _method(
             # The operation is written for the blocking client; only its result
             # type differs, so tell the type checker what the async client gets.
             operation_call = f'cast("Operation[{translated}]", {operation_call})'
+
         statement = f"return {flavor.wait}self._run({operation_call})"
 
     name = proxy_method or operation.name
@@ -351,10 +363,12 @@ def _parameters(
 
     if arguments.kwonlyargs:
         parameters.append("*")
+
     keyword_only = zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True)
     for argument, default in keyword_only:
         parameters.append(_parameter(argument, default))
         call.append(f"{argument.arg}={argument.arg}")
+
     return parameters, call
 
 
@@ -383,6 +397,7 @@ def _documentation(operation: Operation, *, drop_first: bool) -> list[str]:
 
     if len(lines) == 1:
         return [f'"""{lines[0]}"""']
+
     return [f'"""{lines[0]}', *lines[1:], '"""']
 
 
@@ -399,11 +414,13 @@ def _without_parameter(lines: list[str], name: str) -> list[str]:
         if line.startswith(f":param {name}:"):
             skipping = True
             continue
+
         if skipping and line.startswith("    "):
             continue
 
         skipping = False
         kept.append(line)
+
     return kept
 
 
@@ -443,11 +460,13 @@ def _header(text: str, imports: dict[str, str], flavor: Flavor) -> str:
     ]
     for module, names in sorted(by_module.items()):
         lines.append(f"from {module} import {', '.join(sorted(names))}")
+
     if "cast(" in text:
         lines += [
             "from typing import cast",
             "from libvirtpy.client.transport import Operation",
         ]
+
     return "\n".join(lines)
 
 

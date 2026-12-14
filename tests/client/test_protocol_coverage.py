@@ -87,15 +87,7 @@ SUPERSEDED = {
 }
 
 # Left out on purpose: they need a feature the client does not have yet.
-NOT_SUPPORTED = {
-    "passing file descriptors": {
-        "domain_open_graphics",
-        "domain_open_graphics_fd",
-        "domain_create_xml_with_files",
-        "domain_create_with_files",
-        "domain_fd_associate",
-    },
-}
+NOT_SUPPORTED: dict[str, set[str]] = {}
 
 
 def used_procedures() -> set[str]:

@@ -66,6 +66,7 @@ class ProcessStream:
         stdin = self._process.stdin
         if stdin is None:
             raise ProtocolError("the process has no standard input")
+
         try:
             stdin.write(data)
             stdin.flush()
@@ -83,6 +84,7 @@ class ProcessStream:
         stdout = self._process.stdout
         if stdout is None:
             raise ProtocolError("the process has no standard output")
+
         return stdout.read1(65536)  # type: ignore[attr-defined,no-any-return]  # BufferedReader has read1; Popen types it as IO[bytes]
 
     def close(self) -> None:
@@ -108,6 +110,7 @@ def connect_remote(
     """
     if target.transport == "ssh":
         return SyncRpc(_start_ssh(target), options)
+
     return SyncRpc(_connect_tcp(target), options)
 
 
@@ -129,10 +132,13 @@ def ssh_command(target: ConnectionTarget) -> list[str]:
 
     if target.port is not None:
         command += ["-p", str(target.port)]
+
     if parameters.get("keyfile"):
         command += ["-i", parameters["keyfile"]]
+
     if parameters.get("no_tty") == "1":
         command += ["-o", "BatchMode=yes"]
+
     if parameters.get("known_hosts_verify") == "ignore":
         command += ["-o", "StrictHostKeyChecking=no"]
 
@@ -202,6 +208,7 @@ def tls_context(target: ConnectionTarget) -> ssl.SSLContext:
 
     if files.certificate.exists() and files.key.exists():
         context.load_cert_chain(str(files.certificate), str(files.key))
+
     return context
 
 
@@ -222,12 +229,15 @@ def _remote_script(target: ConnectionTarget) -> str:
     proxy = parameters.get("proxy", "auto")
     if proxy == "native":
         return helper
+
     if proxy == "netcat":
         return netcat
+
     if proxy == "auto":
         return (
             f"if type virt-ssh-helper >/dev/null 2>&1; then {helper}; else {netcat}; fi"
         )
+
     raise ValueError(f"unknown proxy {proxy!r}; use auto, native or netcat")
 
 
@@ -244,6 +254,7 @@ def _start_ssh(target: ConnectionTarget) -> Stream:
         )
     except OSError as error:
         raise ConnectionError(f"cannot start ssh: {error}") from error
+
     return ProcessStream(process)
 
 
@@ -267,6 +278,7 @@ def _connect_tcp(target: ConnectionTarget) -> Stream:
     connection.settimeout(None)
     if target.transport != "tls":
         return SocketStream(connection)
+
     return _tls_stream(target, connection)
 
 
@@ -292,4 +304,5 @@ def _tls_stream(target: ConnectionTarget, connection: socket.socket) -> Stream:
     if accepted != TLS_ACCEPTED:
         secure.close()
         raise ProtocolError("the server did not accept our client certificate")
+
     return SocketStream(secure)

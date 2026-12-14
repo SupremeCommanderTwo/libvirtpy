@@ -53,6 +53,7 @@ class ConnectionOptions:
         for _ in range(self.reconnect_attempts - 1):
             waits.append(min(delay, MAX_RECONNECT_DELAY))
             delay *= 2
+
         return waits[: self.reconnect_attempts]
 
     @property
@@ -63,4 +64,5 @@ class ConnectionOptions:
         """
         if self.keepalive_interval is None:
             return None
+
         return self.keepalive_interval * (self.keepalive_count + 1)

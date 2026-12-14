@@ -22,7 +22,7 @@ model) and return models::
 from libvirtpy.client.aio import AsyncLibvirtClient
 from libvirtpy.client.client import LibvirtClient
 from libvirtpy.client.testing import AsyncFakeTransport, FakeLibvirt
-from libvirtpy.client.types import DomainInfo, DomainState
+from libvirtpy.client.types import DomainInfo, DomainState, MigrationFlags
 from libvirtpy.rpc.errors import LibvirtError
 from libvirtpy.rpc.events import (
     DomainEventKind,
@@ -46,6 +46,7 @@ __all__ = [
     "FakeLibvirt",
     "LibvirtClient",
     "LibvirtError",
+    "MigrationFlags",
     "NetworkEventKind",
     "NodeDeviceEventKind",
     "PoolEventKind",

@@ -53,6 +53,7 @@ def cached_version() -> str | None:
     version_file = CACHE_DIR / VERSION_FILE_NAME
     if not version_file.is_file():
         return None
+
     return version_file.read_text(encoding="utf-8").strip()
 
 
@@ -98,6 +99,7 @@ def wanted_path(member: tarfile.TarInfo) -> PurePosixPath | None:
     for tree, suffixes in EXTRACTED_TREES.items():
         if relative.is_relative_to(tree) and relative.suffix in suffixes:
             return relative
+
     return None
 
 
@@ -112,20 +114,35 @@ def extract_corpus(tarball_path: Path, destination: Path) -> int:
 
     with tarfile.open(tarball_path, mode="r:xz") as tarball:
         for member in tarball:
-            relative = wanted_path(member)
-            if relative is None:
-                continue
+            count += _extract_member(tarball, member, destination)
 
-            source = tarball.extractfile(member)
-            if source is None:
-                continue
-
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
-            count += 1
     return count
+
+
+def _extract_member(
+    tarball: tarfile.TarFile, member: tarfile.TarInfo, destination: Path
+) -> int:
+    """Extract a single wanted archive member to ``destination``.
+
+    :param tarball: opened tarball archive.
+    :param member: archive entry metadata.
+    :param destination: root extraction directory.
+    :returns: ``1`` if extracted, ``0`` if skipped.
+    """
+    relative = wanted_path(member)
+    if relative is None:
+        return 0
+
+    source = tarball.extractfile(member)
+    if source is None:
+        return 0
+
+    target = destination / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with source, target.open("wb") as output:
+        shutil.copyfileobj(source, output)
+
+    return 1
 
 
 def replace_cache(new_cache: Path) -> None:
@@ -137,7 +154,9 @@ def replace_cache(new_cache: Path) -> None:
     if CACHE_DIR.exists():
         if not (CACHE_DIR / VERSION_FILE_NAME).is_file():
             raise FetchError(f"{CACHE_DIR} exists but is not a corpus; not touching it")
+
         shutil.rmtree(CACHE_DIR)
+
     CACHE_DIR.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(new_cache), str(CACHE_DIR))
 

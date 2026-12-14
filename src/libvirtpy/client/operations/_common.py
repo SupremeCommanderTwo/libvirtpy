@@ -74,6 +74,7 @@ def one_handle(request: Request) -> Operation[Handle]:
     reply = yield request
     if not isinstance(reply, Handle):
         raise TypeError(f"expected a Handle for {request.procedure}, got {reply!r}")
+
     return reply
 
 
@@ -86,6 +87,7 @@ def many_handles(request: Request) -> Operation[list[Handle]]:
     reply = yield request
     if not isinstance(reply, list) or not all(isinstance(h, Handle) for h in reply):
         raise TypeError(f"expected Handles for {request.procedure}, got {reply!r}")
+
     return list(_iterate_handles(reply))
 
 
@@ -119,6 +121,7 @@ def fetch_models[ModelT: LibvirtXmlModel](
         models.append(  # noqa: PERF401  (a yield from cannot be a comprehension)
             (yield from fetch_model(procedure, handle, model_type))
         )
+
     return models
 
 
@@ -131,6 +134,7 @@ def as_text(reply: object) -> str:
     """
     if not isinstance(reply, str):
         raise TypeError(f"expected text, got {reply!r}")
+
     return reply
 
 
@@ -143,6 +147,7 @@ def as_int(reply: object) -> int:
     """
     if not isinstance(reply, int) or isinstance(reply, bool):
         raise TypeError(f"expected a number, got {reply!r}")
+
     return reply
 
 
@@ -154,9 +159,11 @@ def as_xml(value: LibvirtXmlModel | str) -> str:
     """
     if isinstance(value, str):
         return value
+
     text = value.to_xml(encoding="unicode")
     if not isinstance(text, str):
         raise TypeError("to_xml(encoding='unicode') did not return text")
+
     return text
 
 
@@ -375,6 +382,7 @@ def as_params(reply: object) -> dict[str, TypedValue]:
     """
     if not isinstance(reply, dict):
         raise TypeError(f"expected typed parameters, got {reply!r}")
+
     return reply
 
 
@@ -388,6 +396,7 @@ def as_struct[StructT](reply: object, struct_type: type[StructT]) -> StructT:
     """
     if not isinstance(reply, struct_type):
         raise TypeError(f"expected {struct_type.__name__}, got {reply!r}")
+
     return reply
 
 
@@ -400,6 +409,7 @@ def as_list(reply: object) -> list[object]:
     """
     if not isinstance(reply, list):
         raise TypeError(f"expected a list, got {reply!r}")
+
     return reply
 
 
@@ -412,6 +422,7 @@ def as_bytes(reply: object) -> bytes:
     """
     if not isinstance(reply, bytes):
         raise TypeError(f"expected bytes, got {reply!r}")
+
     return reply
 
 
@@ -466,6 +477,7 @@ def parameter_count(reply: object) -> int:
     count = getattr(reply, "nparams", None)
     if not isinstance(count, int):
         raise TypeError(f"expected a reply with nparams, got {reply!r}")
+
     return count
 
 
@@ -479,6 +491,7 @@ def parameters_of(reply: object) -> list[TypedParam]:
     parameters = getattr(reply, "params", None)
     if not isinstance(parameters, list):
         raise TypeError(f"expected a reply with params, got {reply!r}")
+
     return parameters
 
 
@@ -492,4 +505,5 @@ def as_handle(operation: Operation[object]) -> Operation[Handle]:
     reply = yield from operation
     if not isinstance(reply, Handle):
         raise TypeError(f"expected a Handle, got {reply!r}")
+
     return reply

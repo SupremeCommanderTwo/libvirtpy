@@ -21,6 +21,7 @@ from libvirtpy.client.subscribing import (
 from libvirtpy.client.transport import Handle, Request
 from libvirtpy.client.types import DomainInfo, DomainState
 from libvirtpy.rpc import typed_params, xdr
+from libvirtpy.rpc._fds import close_fds
 from libvirtpy.rpc.errors import ErrorNumber, NotSupportedError
 from libvirtpy.rpc.options import ConnectionOptions
 from libvirtpy.rpc.procedure import Driver, Procedure
@@ -34,7 +35,15 @@ from libvirtpy.rpc.subscription import DEFAULT_MAX_EVENTS, Subscription
 from libvirtpy.rpc.sync import SyncRpc
 from libvirtpy.rpc.uri import ConnectionTarget, parse_uri
 
-__all__ = ["WireTransport", "convert_arguments", "convert_reply"]
+__all__ = [
+    "WireTransport",
+    "channel_key",
+    "convert_arguments",
+    "convert_reply",
+    "is_reconnecting",
+    "prepare_call",
+    "unwrap_fd_reply",
+]
 
 PROCEDURES_BY_NAME = {procedure.name: procedure for procedure in PROCEDURES.values()}
 
@@ -96,18 +105,45 @@ class WireTransport:
         :raises NotSupportedError: if the procedure does not exist.
         :raises LibvirtError: if the daemon reports an error.
         """
-        procedure = PROCEDURES_BY_NAME.get(request.procedure)
-        if procedure is None:
-            raise NotSupportedError(
-                f"{request.procedure} is not a libvirt procedure",
-                code=ErrorNumber.NO_SUPPORT,
-            )
-
-        args = convert_arguments(procedure, request.arguments)
+        procedure, args = prepare_call(request)
         rpc = self._channel(procedure.driver)
         if request.stream is not None:
             return self._open_stream(rpc, procedure, args, request.stream)
+
+        if request.fds or request.receive_fds:
+            return self._call_with_fds(
+                rpc,
+                procedure,
+                args,
+                fds=request.fds,
+                receive_fds=request.receive_fds,
+            )
+
         return convert_reply(procedure, rpc.call(procedure, args))
+
+    def _call_with_fds(
+        self,
+        rpc: SyncRpc,
+        procedure: Procedure[Any, Any],
+        args: Any,
+        *,
+        fds: tuple[int, ...],
+        receive_fds: bool,
+    ) -> object:
+        """Send an RPC that passes or receives UNIX file descriptors.
+
+        :param rpc: channel to the daemon that serves ``procedure``.
+        :param procedure: the procedure to invoke.
+        :param args: converted XDR argument struct.
+        :param fds: outbound file descriptors.
+        :param receive_fds: whether to read inbound FDs from the reply.
+        :returns: the converted reply, or the single received FD when ``ret`` is none.
+        """
+        if not receive_fds:
+            return convert_reply(procedure, rpc.call(procedure, args, fds=fds))
+
+        reply, received = rpc.call(procedure, args, fds=fds, return_fds=True)
+        return unwrap_fd_reply(procedure, reply, received)
 
     def _open_stream(
         self, rpc: SyncRpc, procedure: Procedure[Any, Any], args: Any, mode: Mode
@@ -151,6 +187,7 @@ class WireTransport:
         except Exception:
             subscription.close()
             raise
+
         return subscription
 
     def close(self) -> None:
@@ -158,6 +195,7 @@ class WireTransport:
         self._closed = True
         for channel in set(self._channels.values()):
             channel.close()
+
         self._channels.clear()
 
     def _channel(self, driver: Driver) -> SyncRpc:
@@ -172,7 +210,7 @@ class WireTransport:
         :raises ConnectionLostError: if the transport was closed.
         :raises ConnectionError: if the connection cannot be opened again.
         """
-        key = REMOTE_KEY if self._target.remote else driver
+        key = channel_key(self._target, driver)
         with self._opening:
             if self._closed:
                 raise ConnectionLostError("the client is closed")
@@ -180,18 +218,12 @@ class WireTransport:
             channel = self._channels.get(key)
             if channel is None:
                 return self._open(driver, key)
-            if channel.failure is None or not self._reconnecting():
+
+            if channel.failure is None or not is_reconnecting(self._options):
                 return channel
 
             self._forget(channel)
             return self._reopen(driver, key)
-
-    def _reconnecting(self) -> bool:
-        """Tell whether lost connections are opened again.
-
-        :returns: ``True`` if the options ask for it.
-        """
-        return self._options is not None and self._options.reconnects
 
     def _reopen(self, driver: Driver, key: str) -> SyncRpc:
         """Open a channel again after its connection was lost.
@@ -211,6 +243,7 @@ class WireTransport:
                 return self._open(driver, key)
             except (ConnectionError, OSError) as error:
                 failure = error
+
         raise ConnectionError(
             f"cannot reconnect after {len(waits)} attempts: {failure}"
         ) from failure
@@ -222,6 +255,7 @@ class WireTransport:
         """
         for key in [key for key, value in self._channels.items() if value is channel]:
             del self._channels[key]
+
         channel.close()
 
     def _register(
@@ -238,7 +272,7 @@ class WireTransport:
         :param handle: the object to limit to, or ``None``.
         :param rpc: the connection.
         """
-        if self._reconnecting():
+        if is_reconnecting(self._options):
             rpc.when_lost(
                 lambda _error: threading.Thread(
                     target=self._restore,
@@ -330,8 +364,10 @@ def convert_reply(procedure: Procedure[Any, Any], reply: Any) -> Any:
     """
     if reply is None:
         return None
+
     if procedure is procedures.DOMAIN_GET_INFO:
         return _domain_info(reply)
+
     if procedure is procedures.DOMAIN_GET_STATE:
         return int(reply.state)
 
@@ -339,6 +375,7 @@ def convert_reply(procedure: Procedure[Any, Any], reply: Any) -> Any:
     names = [name for name in fields if name != "ret" or len(fields) != 2]
     if len(names) != 1:
         return reply
+
     return _from_wire(getattr(reply, names[0]), fields[names[0]])
 
 
@@ -352,10 +389,13 @@ def _to_wire(xdr_type: Any, value: Any) -> Any:
     """
     if isinstance(value, Handle):
         return _handle_to_wire(xdr_type, value)
+
     if isinstance(value, dict) and _is_typed_params(xdr_type):
         return typed_params.to_wire(value)
+
     if isinstance(xdr_type, xdr.FixedOpaque) and isinstance(value, str):
         return uuid.UUID(value).bytes
+
     return value
 
 
@@ -369,8 +409,10 @@ def _handle_to_wire(xdr_type: Any, handle: Handle) -> Any:
     """
     if isinstance(xdr_type, xdr.String):
         return handle.name
+
     if handle.native is None:
         raise ProtocolError(f"{handle!r} does not come from a daemon")
+
     return handle.native
 
 
@@ -393,10 +435,13 @@ def _from_wire(value: Any, xdr_type: Any = None) -> Any:
     """
     if _is_typed_params(xdr_type):
         return typed_params.from_wire(value)
+
     if isinstance(value, list):
         return [_from_wire(item) for item in value]
+
     if type(value).__name__.startswith("Nonnull"):
         return _handle_from_struct(value)
+
     return value
 
 
@@ -412,13 +457,75 @@ def _handle_from_struct(struct: Any) -> Handle:
     owner = getattr(struct, "pool", None) or getattr(
         getattr(struct, "dom", None), "name", None
     )
+    live_id = domain_id if domain_id is not None and domain_id >= 0 else None
+
     return Handle(
         name=getattr(struct, "name", None) or uuid_text or "",
         uuid=uuid_text,
-        id=domain_id if domain_id is not None and domain_id >= 0 else None,
+        id=live_id,
         parent=owner,
         native=struct,
     )
+
+
+def prepare_call(request: Request) -> tuple[Procedure[Any, Any], Any]:
+    """Resolve procedure metadata and convert ``request.arguments`` to XDR.
+
+    :param request: outbound client request.
+    :returns: ``(procedure, converted_args)``.
+    :raises NotSupportedError: if ``request.procedure`` is unknown.
+    """
+    procedure = PROCEDURES_BY_NAME.get(request.procedure)
+    if procedure is None:
+        raise NotSupportedError(
+            f"{request.procedure} is not a libvirt procedure",
+            code=ErrorNumber.NO_SUPPORT,
+        )
+
+    return procedure, convert_arguments(procedure, request.arguments)
+
+
+def unwrap_fd_reply(
+    procedure: Procedure[Any, Any], reply: object, received: tuple[int, ...]
+) -> object:
+    """Validate received file descriptors and format the return value.
+
+    :param procedure: invoked procedure definition.
+    :param reply: raw RPC reply struct or ``None``.
+    :param received: inbound file descriptors returned with the reply.
+    :returns: the single FD when ``procedure.ret`` is ``None``, else
+        ``(converted_reply, received)``.
+    :raises ProtocolError: if a void FD-returning procedure received != 1 FD.
+    """
+    if procedure.ret is not None:
+        return convert_reply(procedure, reply), received
+
+    if len(received) != 1:
+        close_fds(received)
+        raise ProtocolError(
+            f"{procedure.name} expected 1 file descriptor, got {len(received)}"
+        )
+
+    return int(received[0])
+
+
+def channel_key(target: ConnectionTarget, driver: Driver) -> str:
+    """Compute the channel pool cache key for a driver target.
+
+    :param target: connection target parsed from the URI.
+    :param driver: hypervisor or secondary driver name.
+    :returns: cache key string.
+    """
+    return REMOTE_KEY if target.remote else driver
+
+
+def is_reconnecting(options: ConnectionOptions | None) -> bool:
+    """Tell whether lost connections should be automatically reopened.
+
+    :param options: connection options, or ``None``.
+    :returns: ``True`` if reconnects are enabled.
+    """
+    return options is not None and options.reconnects
 
 
 def _domain_info(reply: types.DomainGetInfoRet) -> DomainInfo:

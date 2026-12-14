@@ -25,3 +25,6 @@ Types
 .. autoclass:: libvirtpy.client.DomainState
    :members:
    :undoc-members:
+.. autoclass:: libvirtpy.client.MigrationFlags
+   :members:
+   :undoc-members:

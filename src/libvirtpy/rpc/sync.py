@@ -2,14 +2,22 @@
 
 import contextlib
 import socket
+import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol, TypeVar
 
+from libvirtpy.rpc._fds import (
+    close_fds,
+    recvmsg_fds,
+    require_unix_fd_support,
+    sendmsg_fds,
+    tail_after_sendmsg,
+)
 from libvirtpy.rpc.options import ConnectionOptions
 from libvirtpy.rpc.procedure import Procedure
 from libvirtpy.rpc.session import (
@@ -73,12 +81,33 @@ class SocketStream:
         """
         self._socket = connection
 
+    @property
+    def supports_fds(self) -> bool:
+        """Whether this socket supports ``SCM_RIGHTS`` file descriptor passing."""
+        return self._socket.family == socket.AF_UNIX and not isinstance(
+            self._socket, ssl.SSLSocket
+        )
+
     def send(self, data: bytes) -> None:
         """Send all of ``data``.
 
         :param data: the bytes.
         """
         self._socket.sendall(data)
+
+    def send_with_fds(self, data: bytes, fds: Sequence[int]) -> None:
+        """Send ``data`` along with file descriptors over a UNIX socket.
+
+        :param data: the bytes.
+        :param fds: file descriptors to pass.
+        :raises NotSupportedError: if the socket is not a plain UNIX socket.
+        """
+        require_unix_fd_support(self.supports_fds)
+
+        sent = sendmsg_fds(self._socket, data, fds)
+        tail = tail_after_sendmsg(sent, data)
+        if tail:
+            self._socket.sendall(tail)
 
     def receive(self) -> bytes:
         """Wait for bytes.
@@ -87,10 +116,21 @@ class SocketStream:
         """
         return self._socket.recv(RECEIVE_SIZE)
 
+    def receive_with_fds(self) -> tuple[bytes, list[int]]:
+        """Wait for bytes and any ancillary file descriptors.
+
+        :returns: ``(data, fds)``, with ``data`` empty when closed.
+        """
+        if not self.supports_fds:
+            return self.receive(), []
+
+        return recvmsg_fds(self._socket, RECEIVE_SIZE)
+
     def close(self) -> None:
         """Close the socket, waking a thread that waits to read from it."""
         with contextlib.suppress(OSError):
             self._socket.shutdown(socket.SHUT_RDWR)
+
         self._socket.close()
 
 
@@ -147,6 +187,7 @@ class SyncRpc:
         except OSError:
             connection.close()
             raise
+
         return cls(SocketStream(connection), options)
 
     def call(
@@ -156,6 +197,8 @@ class SyncRpc:
         *,
         on_result: OnResult | None = None,
         stream: StreamSink | None = None,
+        fds: Sequence[int] = (),
+        return_fds: bool = False,
     ) -> Any:
         """Call a procedure and wait for its reply.
 
@@ -166,29 +209,83 @@ class SyncRpc:
             it; a subscription uses it to listen from the first event.
         :param stream: for a call that opens a data stream: where its data goes.
             The call's serial becomes ``stream.serial`` before it is sent.
-        :returns: the return struct, or ``None`` if the procedure returns nothing.
+        :param fds: outbound file descriptors to pass via ``SCM_RIGHTS``.
+        :param return_fds: when ``True``, return ``(result, fds)`` from the reply.
+        :returns: the return struct (or ``(result, fds)`` when ``return_fds`` is set),
+            or ``None`` if the procedure returns nothing.
         :raises LibvirtError: if the daemon reports an error.
         :raises ConnectionLostError: if the connection ended.
         :raises CallTimeoutError: if there was no reply within the call timeout.
+        :raises NotSupportedError: if FDs are used on a non-UNIX transport.
+        """
+        if fds or return_fds:
+            require_unix_fd_support(getattr(self._stream, "supports_fds", False))
+
+        serial, packet, future = self._start_call(
+            procedure, args, on_result, stream, fds
+        )
+
+        try:
+            self._send_bytes(packet, fds)
+        except Exception:
+            self._abort_call(serial, stream)
+            raise
+
+        completed = self._wait(future, serial, procedure, stream)
+        if completed.error is not None:
+            close_fds(completed.fds)
+            self._forget_stream(stream)
+            raise completed.error
+
+        if not return_fds:
+            close_fds(completed.fds)
+            return completed.result
+
+        return completed.result, completed.fds
+
+    def _start_call(
+        self,
+        procedure: Procedure[Any, Any],
+        args: Any,
+        on_result: OnResult | None,
+        stream: StreamSink | None,
+        fds: Sequence[int],
+    ) -> tuple[int, bytes, Future[Completed]]:
+        """Register a call in session state and build its outbound packet.
+
+        :param procedure: procedure being invoked.
+        :param args: XDR arguments struct or ``None``.
+        :param on_result: optional callback fired in reader thread.
+        :param stream: optional stream sink tied to this call.
+        :param fds: outbound file descriptors.
+        :returns: ``(serial, packet, future)``.
         """
         future: Future[Completed] = Future()
         with self._state:
             if self._failure is not None:
                 raise self._failure
+
             serial, packet = self._session.call(
-                procedure, args, stream=stream is not None
+                procedure, args, stream=stream is not None, fds=len(fds)
             )
             self._waiting[serial] = (future, on_result)
             if stream is not None:
                 stream.serial = serial
                 self._streams[serial] = stream
 
-        self._send_bytes(packet)
-        completed = self._wait(future, serial, procedure, stream)
-        if completed.error is not None:
-            self._forget_stream(stream)
-            raise completed.error
-        return completed.result
+        return serial, packet, future
+
+    def _abort_call(self, serial: int, stream: StreamSink | None) -> None:
+        """Remove a call whose send failed before waiting for a reply.
+
+        :param serial: serial number assigned to the failed call.
+        :param stream: optional stream registered for that serial.
+        """
+        with self._state:
+            self._waiting.pop(serial, None)
+            self._session.abandon(serial)
+
+        self._forget_stream(stream)
 
     def send_stream_data(self, serial: int, data: bytes) -> None:
         """Send data on an open stream.
@@ -198,6 +295,7 @@ class SyncRpc:
         """
         with self._state:
             packet = self._session.stream_data(serial, data)
+
         if packet:
             self._send_bytes(packet)
 
@@ -208,6 +306,7 @@ class SyncRpc:
         """
         with self._state:
             packet = self._session.stream_finish(serial)
+
         if packet:
             self._send_bytes(packet)
 
@@ -219,6 +318,7 @@ class SyncRpc:
         with self._state:
             packet = self._session.stream_abort(serial)
             self._streams.pop(serial, None)
+
         if packet:
             self._send_bytes(packet)
 
@@ -256,6 +356,7 @@ class SyncRpc:
             lost = self._failure
             if lost is None:
                 self._on_lost.append(callback)
+
         if lost is not None:
             callback(lost)
 
@@ -294,22 +395,28 @@ class SyncRpc:
         assert interval is not None and limit is not None
 
         while not self._stopped.wait(interval / 2):
-            silent_for = time.monotonic() - self._last_received
-            if silent_for >= limit:
-                self._fail(
-                    ConnectionLostError(
-                        f"the daemon has been silent for {silent_for:.0f} seconds"
-                    )
-                )
+            if not self._keepalive_tick(interval, limit):
                 return
-            if silent_for >= interval:
-                try:
-                    with self._state:
-                        packet = self._session.keepalive_ping()
-                    self._send_bytes(packet)
-                except ConnectionLostError as error:
-                    self._fail(error)
-                    return
+
+    def _keepalive_tick(self, interval: float, limit: float) -> bool:
+        """Check silence window and send a ping if needed.
+
+        :param interval: seconds of silence before sending a ping.
+        :param limit: seconds of silence after which connection is dropped.
+        :returns: ``True`` to keep running, ``False`` if connection failed.
+        """
+        silent_for = time.monotonic() - self._last_received
+        try:
+            with self._state:
+                packet = self._session.check_keepalive(silent_for, interval, limit)
+
+            if packet is not None:
+                self._send_bytes(packet)
+        except ConnectionLostError as error:
+            self._fail(error)
+            return False
+
+        return True
 
     def _wait(
         self,
@@ -331,42 +438,86 @@ class SyncRpc:
         try:
             return future.result(timeout)
         except TimeoutError:
-            if not future.done():
-                with self._state:
-                    self._waiting.pop(serial, None)
-                    self._session.abandon(serial)
-                self._forget_stream(stream)
-                raise CallTimeoutError(
-                    f"no reply to {procedure.name} within {timeout} seconds"
-                ) from None
-            return future.result()
+            if future.done():
+                return future.result()
+
+            self._abandon_timed_out(serial, stream)
+            raise CallTimeoutError(
+                f"no reply to {procedure.name} within {timeout} seconds"
+            ) from None
+
+    def _abandon_timed_out(self, serial: int, stream: StreamSink | None) -> None:
+        """Clean up waiting state for a timed-out call.
+
+        :param serial: serial number of the timed-out call.
+        :param stream: optional stream registered for that serial.
+        """
+        with self._state:
+            self._waiting.pop(serial, None)
+            self._session.abandon(serial)
+
+        self._forget_stream(stream)
 
     def _read_loop(self) -> None:
         """Read from the daemon until the connection ends."""
-        while True:
-            try:
-                data = self._stream.receive()
-            except (OSError, ValueError) as error:
-                self._fail(ConnectionLostError(f"the connection broke: {error}"))
-                return
-            if not data:
-                self._fail(ConnectionLostError("the daemon closed the connection"))
-                return
-            self._last_received = time.monotonic()
+        while self._read_step():
+            pass
 
-            try:
-                self._handle(data)
-            except (ProtocolError, OSError) as error:
-                self._fail(error)
-                return
+    def _read_step(self) -> bool:
+        """Read one chunk from the daemon and handle any decoded packets.
 
-    def _handle(self, data: bytes) -> None:
+        :returns: ``True`` to keep reading, ``False`` on EOF or error.
+        """
+        chunk = self._read_chunk()
+        if chunk is None:
+            return False
+
+        data, fds = chunk
+        if not data:
+            close_fds(fds)
+            self._fail(ConnectionLostError("the daemon closed the connection"))
+            return False
+
+        self._last_received = time.monotonic()
+        return self._dispatch_chunk(data, fds)
+
+    def _read_chunk(self) -> tuple[bytes, list[int]] | None:
+        """Receive bytes and optional FDs from the stream, failing on I/O error.
+
+        :returns: ``(data, fds)``, or ``None`` if reading failed.
+        """
+        try:
+            if isinstance(self._stream, SocketStream):
+                return self._stream.receive_with_fds()
+
+            return self._stream.receive(), []
+        except (OSError, ValueError) as error:
+            self._fail(ConnectionLostError(f"the connection broke: {error}"))
+            return None
+
+    def _dispatch_chunk(self, data: bytes, fds: list[int]) -> bool:
+        """Feed one received chunk to the session, recording errors on failure.
+
+        :param data: raw received bytes.
+        :param fds: inbound file descriptors accompanying ``data``.
+        :returns: ``True`` if handled cleanly, ``False`` on protocol/OS error.
+        """
+        try:
+            self._handle(data, fds)
+        except (ProtocolError, OSError) as error:
+            self._fail(error)
+            return False
+
+        return True
+
+    def _handle(self, data: bytes, fds: Sequence[int] = ()) -> None:
         """Process received bytes: finish calls, deliver events, answer pings.
 
         :param data: bytes from the daemon.
+        :param fds: file descriptors received alongside ``data``.
         """
         with self._state:
-            completed = self._session.feed(data)
+            completed = self._session.feed(data, fds)
             events = self._session.take_events()
             stream_events = self._session.take_stream_events()
             pending = self._session.take_outgoing()
@@ -378,12 +529,16 @@ class SyncRpc:
 
         if pending:
             self._send_bytes(pending)
+
         for (future, on_result), item in ready:
             if on_result is not None and item.error is None:
                 on_result(item.result)
+
             future.set_result(item)
+
         for event in events:
             self._deliver(listeners, event)
+
         for stream_event in stream_events:
             sink = sinks.get(stream_event.serial)
             if sink is not None:
@@ -420,15 +575,20 @@ class SyncRpc:
             with self._state:
                 self._streams.pop(stream.serial, None)
 
-    def _send_bytes(self, data: bytes) -> None:
-        """Send bytes, one sender at a time.
+    def _send_bytes(self, data: bytes, fds: Sequence[int] = ()) -> None:
+        """Send bytes (and optional FDs), one sender at a time.
 
         :param data: what to send.
+        :param fds: file descriptors to accompany ``data``.
         :raises ConnectionLostError: if the connection is gone.
         """
         try:
             with self._send:
-                self._stream.send(data)
+                if fds:
+                    assert isinstance(self._stream, SocketStream)
+                    self._stream.send_with_fds(data, fds)
+                else:
+                    self._stream.send(data)
         except OSError as error:
             raise ConnectionLostError(f"cannot send: {error}") from error
 
@@ -437,24 +597,64 @@ class SyncRpc:
 
         :param error: why it ended.
         """
-        with self._state:
-            if self._failure is not None:
-                return
-            self._failure = error
-            self._stopped.set()
+        drained = self._drain_on_failure(error)
+        if drained is None:
+            return
 
-            waiting = list(self._waiting.values())
-            self._waiting.clear()
-
-            lost = list(self._on_lost)
-            self._on_lost.clear()
-
-            sinks = list(self._streams.items())
-            self._streams.clear()
-
+        waiting, lost, sinks = drained
         for serial, sink in sinks:
             sink.deliver(StreamEvent(serial, "error", error=error))
+
         for future, _ in waiting:
             future.set_exception(error)
+
         for callback in lost:
             callback(error)
+
+    def _drain_on_failure(
+        self, error: Exception
+    ) -> (
+        tuple[
+            list[tuple[Future[Completed], OnResult | None]],
+            list[Callable[[Exception], None]],
+            list[tuple[int, StreamSink]],
+        ]
+        | None
+    ):
+        """Record connection failure and clear pending callbacks under the lock.
+
+        :param error: failure reason.
+        :returns: cleared waiters, listeners, and stream sinks, or ``None`` if
+            already failed.
+        """
+        with self._state:
+            if self._failure is not None:
+                return None
+
+            return self._record_failure_locked(error)
+
+    def _record_failure_locked(
+        self, error: Exception
+    ) -> tuple[
+        list[tuple[Future[Completed], OnResult | None]],
+        list[Callable[[Exception], None]],
+        list[tuple[int, StreamSink]],
+    ]:
+        """Store ``error`` and pop pending waiters/listeners while locked.
+
+        :param error: failure reason.
+        :returns: ``(waiting, lost_callbacks, stream_sinks)``.
+        """
+        self._failure = error
+        self._stopped.set()
+        self._session.drain_fds()
+
+        waiting = list(self._waiting.values())
+        self._waiting.clear()
+
+        lost = list(self._on_lost)
+        self._on_lost.clear()
+
+        sinks = list(self._streams.items())
+        self._streams.clear()
+        return waiting, lost, sinks

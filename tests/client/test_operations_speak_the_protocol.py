@@ -63,7 +63,7 @@ def _is_union(hint: Any) -> bool:
 
 def _plain_argument(hint: Any) -> Any:
     origin = typing.get_origin(hint) or hint
-    if origin in (list, collections.abc.Iterable):
+    if origin in (list, collections.abc.Iterable, collections.abc.Sequence):
         item_hints = typing.get_args(hint)
         return [_plain_argument(item_hints[0])] if item_hints else []
     if origin is typing.Literal:

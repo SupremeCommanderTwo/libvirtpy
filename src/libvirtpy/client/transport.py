@@ -35,6 +35,12 @@ class Request:
     """For a call that opens a data stream: which way the data flows, as seen by
     the client. The transport answers with the open stream instead of a value."""
 
+    fds: tuple[int, ...] = ()
+    """Outbound file descriptors to pass alongside the call over a UNIX socket."""
+
+    receive_fds: bool = False
+    """Whether the reply carries file descriptors via ``REPLY_WITH_FDS``."""
+
 
 @dataclass(frozen=True)
 class Handle:

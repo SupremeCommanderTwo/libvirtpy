@@ -3,7 +3,7 @@
 Regenerate with ``python tools/gen_client.py`` after changing an operation.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 
 from libvirtpy.client import operations
 from libvirtpy.client._bases import SyncClientBase
@@ -1005,6 +1005,71 @@ class LibvirtClient(SyncClientBase):
             operations.detach_domain_device_by_alias(domain, alias, flags=flags)
         )
 
+    def open_domain_graphics(
+        self, domain: DomainRef, index: int, fd: int, *, flags: int = 0
+    ) -> None:
+        """Attach a client-created socket pair file descriptor to a domain's graphics.
+
+        :param domain: the running domain.
+        :param index: index of the graphics device (0 for the first one).
+        :param fd: connected socket file descriptor to hand over to the graphics server.
+        :param flags: ``virDomainOpenGraphicsFlags`` (e.g. 1 skipauth).
+        """
+        return self._run(
+            operations.open_domain_graphics(domain, index, fd, flags=flags)
+        )
+
+    def open_domain_graphics_fd(
+        self, domain: DomainRef, index: int, *, flags: int = 0
+    ) -> int:
+        """Open a graphics connection and return the daemon-created socket descriptor.
+
+        :param domain: the running domain.
+        :param index: index of the graphics device (0 for the first one).
+        :param flags: ``virDomainOpenGraphicsFlags`` (e.g. 1 skipauth).
+        :returns: an open file descriptor owned by the caller (close it when done).
+        """
+        return self._run(operations.open_domain_graphics_fd(domain, index, flags=flags))
+
+    def associate_domain_fd(
+        self, domain: DomainRef, name: str, fds: Sequence[int], *, flags: int = 0
+    ) -> None:
+        """Associate opened file descriptors with a domain under a symbolic name.
+
+        :param domain: the domain.
+        :param name: FD group name referenced by the domain's XML configuration.
+        :param fds: non-empty sequence of open file descriptors to pass.
+        :param flags: ``virDomainFDAssociateFlags``.
+        :raises ValueError: if ``fds`` is empty.
+        """
+        return self._run(operations.associate_domain_fd(domain, name, fds, flags=flags))
+
+    def create_domain_with_files(
+        self, domain: DomainRef, fds: Sequence[int], *, flags: int = 0
+    ) -> Domain:
+        """Start a defined domain while passing pre-opened file descriptors.
+
+        :param domain: the domain to start.
+        :param fds: open file descriptors handed to the guest processes.
+        :param flags: ``virDomainCreateFlags``.
+        :returns: the running domain.
+        """
+        return self._run(operations.create_domain_with_files(domain, fds, flags=flags))
+
+    def create_domain_xml_with_files(
+        self, domain: Domain | str, fds: Sequence[int], *, flags: int = 0
+    ) -> Domain:
+        """Start a transient domain while passing pre-opened file descriptors.
+
+        :param domain: the configuration, as a model or XML text.
+        :param fds: open file descriptors handed to the guest processes.
+        :param flags: ``virDomainCreateFlags``.
+        :returns: the running domain.
+        """
+        return self._run(
+            operations.create_domain_xml_with_files(domain, fds, flags=flags)
+        )
+
     def is_domain_active(self, domain: DomainRef) -> bool:
         """Tell whether the domain is running (or paused).
 
@@ -1706,6 +1771,138 @@ class LibvirtClient(SyncClientBase):
         """
         return self._run(
             operations.set_domain_launch_security_state(domain, parameters, flags=flags)
+        )
+
+    def migrate_domain_begin3_params(
+        self,
+        domain: DomainRef,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        *,
+        flags: int = 0,
+    ) -> types.DomainMigrateBegin3ParamsRet:
+        """Run step 1 (``begin3_params``) of a v3 migration on the source host.
+
+        :param domain: the domain to migrate.
+        :param parameters: migration typed parameters (``bandwidth``,
+            ``migrate_disks``, ``destination_xml``, ...).
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: the source cookie and domain XML for the destination.
+        """
+        return self._run(
+            operations.migrate_domain_begin3_params(domain, parameters, flags=flags)
+        )
+
+    def migrate_domain_prepare3_params(
+        self,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+    ) -> types.DomainMigratePrepare3ParamsRet:
+        """Run step 2 (``prepare3_params``) of a v3 migration on the target host.
+
+        :param parameters: migration typed parameters, usually carrying
+            ``destination_xml`` from ``begin3_params``.
+        :param cookie_in: opaque cookie returned by ``begin3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: the target cookie and optional target ``uri_out``.
+        """
+        return self._run(
+            operations.migrate_domain_prepare3_params(
+                parameters, cookie_in, flags=flags
+            )
+        )
+
+    def migrate_domain_prepare_tunnel3_params(
+        self,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+    ) -> bytes:
+        """Prepare a tunnelled v3 migration (``prepare_tunnel3_params``) on target.
+
+        :param parameters: migration typed parameters.
+        :param cookie_in: opaque cookie returned by ``begin3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: the target ``cookie_out``.
+        """
+        return self._run(
+            operations.migrate_domain_prepare_tunnel3_params(
+                parameters, cookie_in, flags=flags
+            )
+        )
+
+    def migrate_domain_perform3_params(
+        self,
+        domain: DomainRef,
+        dconn_uri: str | None = None,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+    ) -> bytes:
+        """Run step 3 (``perform3_params``) of a v3 migration on the source host.
+
+        In peer-to-peer mode (``MigrationFlags.PEER2PEER``), source drives the
+        whole migration directly against ``dconn_uri``.
+
+        :param domain: the domain to migrate.
+        :param dconn_uri: destination libvirt URI (required for peer-to-peer).
+        :param parameters: migration typed parameters (``migrate_uri``, ...).
+        :param cookie_in: opaque cookie returned by ``prepare3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: the source ``cookie_out``.
+        """
+        return self._run(
+            operations.migrate_domain_perform3_params(
+                domain, dconn_uri, parameters, cookie_in, flags=flags
+            )
+        )
+
+    def migrate_domain_finish3_params(
+        self,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+        cancelled: bool = False,
+    ) -> types.DomainMigrateFinish3ParamsRet:
+        """Run step 4 (``finish3_params``) of a v3 migration on the target host.
+
+        :param parameters: migration typed parameters.
+        :param cookie_in: opaque cookie returned by ``perform3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :param cancelled: ``True`` to roll back a failed migration on target.
+        :returns: the target domain handle struct and ``cookie_out``.
+        """
+        return self._run(
+            operations.migrate_domain_finish3_params(
+                parameters, cookie_in, flags=flags, cancelled=cancelled
+            )
+        )
+
+    def migrate_domain_confirm3_params(
+        self,
+        domain: DomainRef,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+        cancelled: bool = False,
+    ) -> None:
+        """Run step 5 (``confirm3_params``) of a v3 migration on the source host.
+
+        :param domain: the migrated domain on the source host.
+        :param parameters: migration typed parameters.
+        :param cookie_in: opaque cookie returned by ``finish3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :param cancelled: ``True`` if the migration failed and source must recover.
+        """
+        return self._run(
+            operations.migrate_domain_confirm3_params(
+                domain, parameters, cookie_in, flags=flags, cancelled=cancelled
+            )
         )
 
     def get_domain_interface_stats(
@@ -4019,6 +4216,45 @@ class DomainProxy:
             self._reference, alias, flags=flags
         )
 
+    def open_graphics(self, index: int, fd: int, *, flags: int = 0) -> None:
+        """Attach a client-created socket pair file descriptor to a domain's graphics.
+
+        :param index: index of the graphics device (0 for the first one).
+        :param fd: connected socket file descriptor to hand over to the graphics server.
+        :param flags: ``virDomainOpenGraphicsFlags`` (e.g. 1 skipauth).
+        """
+        return self._client.open_domain_graphics(
+            self._reference, index, fd, flags=flags
+        )
+
+    def open_graphics_fd(self, index: int, *, flags: int = 0) -> int:
+        """Open a graphics connection and return the daemon-created socket descriptor.
+
+        :param index: index of the graphics device (0 for the first one).
+        :param flags: ``virDomainOpenGraphicsFlags`` (e.g. 1 skipauth).
+        :returns: an open file descriptor owned by the caller (close it when done).
+        """
+        return self._client.open_domain_graphics_fd(self._reference, index, flags=flags)
+
+    def associate_fd(self, name: str, fds: Sequence[int], *, flags: int = 0) -> None:
+        """Associate opened file descriptors with a domain under a symbolic name.
+
+        :param name: FD group name referenced by the domain's XML configuration.
+        :param fds: non-empty sequence of open file descriptors to pass.
+        :param flags: ``virDomainFDAssociateFlags``.
+        :raises ValueError: if ``fds`` is empty.
+        """
+        return self._client.associate_domain_fd(self._reference, name, fds, flags=flags)
+
+    def create_with_files(self, fds: Sequence[int], *, flags: int = 0) -> Domain:
+        """Start a defined domain while passing pre-opened file descriptors.
+
+        :param fds: open file descriptors handed to the guest processes.
+        :param flags: ``virDomainCreateFlags``.
+        :returns: the running domain.
+        """
+        return self._client.create_domain_with_files(self._reference, fds, flags=flags)
+
     def is_active(self) -> bool:
         """Tell whether the domain is running (or paused).
 
@@ -4545,6 +4781,65 @@ class DomainProxy:
         """
         return self._client.set_domain_launch_security_state(
             self._reference, parameters, flags=flags
+        )
+
+    def migrate_begin3_params(
+        self,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        *,
+        flags: int = 0,
+    ) -> types.DomainMigrateBegin3ParamsRet:
+        """Run step 1 (``begin3_params``) of a v3 migration on the source host.
+
+        :param parameters: migration typed parameters (``bandwidth``,
+            ``migrate_disks``, ``destination_xml``, ...).
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: the source cookie and domain XML for the destination.
+        """
+        return self._client.migrate_domain_begin3_params(
+            self._reference, parameters, flags=flags
+        )
+
+    def migrate_perform3_params(
+        self,
+        dconn_uri: str | None = None,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+    ) -> bytes:
+        """Run step 3 (``perform3_params``) of a v3 migration on the source host.
+
+        In peer-to-peer mode (``MigrationFlags.PEER2PEER``), source drives the
+        whole migration directly against ``dconn_uri``.
+
+        :param dconn_uri: destination libvirt URI (required for peer-to-peer).
+        :param parameters: migration typed parameters (``migrate_uri``, ...).
+        :param cookie_in: opaque cookie returned by ``prepare3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: the source ``cookie_out``.
+        """
+        return self._client.migrate_domain_perform3_params(
+            self._reference, dconn_uri, parameters, cookie_in, flags=flags
+        )
+
+    def migrate_confirm3_params(
+        self,
+        parameters: Mapping[str, TypedValue | Sequence[str]] | None = None,
+        cookie_in: bytes = b"",
+        *,
+        flags: int = 0,
+        cancelled: bool = False,
+    ) -> None:
+        """Run step 5 (``confirm3_params``) of a v3 migration on the source host.
+
+        :param parameters: migration typed parameters.
+        :param cookie_in: opaque cookie returned by ``finish3_params``.
+        :param flags: ``MigrationFlags`` bitmask.
+        :param cancelled: ``True`` if the migration failed and source must recover.
+        """
+        return self._client.migrate_domain_confirm3_params(
+            self._reference, parameters, cookie_in, flags=flags, cancelled=cancelled
         )
 
     def get_interface_stats(self, device: str) -> types.DomainInterfaceStatsRet:

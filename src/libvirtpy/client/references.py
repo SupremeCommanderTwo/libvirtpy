@@ -70,6 +70,7 @@ def domain_lookup(reference: DomainRef) -> Request:
     """
     if isinstance(reference, int) and not isinstance(reference, bool):
         return Request("domain_lookup_by_id", {"id": reference})
+
     return _lookup_by_name_or_uuid("domain", reference)
 
 
@@ -110,6 +111,7 @@ def secret_lookup(reference: SecretRef) -> Request:
     uuid_text = _uuid_text(reference)
     if uuid_text is None:
         raise TypeError(f"a secret is found by UUID, not by {reference!r}")
+
     return Request("secret_lookup_by_uuid", {"uuid": uuid_text})
 
 
@@ -121,8 +123,10 @@ def host_interface_lookup(reference: HostInterfaceRef) -> Request:
     """
     if isinstance(reference, HostInterface):
         return Request("interface_lookup_by_name", {"name": reference.name})
+
     if re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", reference):
         return Request("interface_lookup_by_mac_string", {"mac": reference})
+
     return Request("interface_lookup_by_name", {"name": reference})
 
 
@@ -146,11 +150,14 @@ def volume_lookup(pool: Handle, reference: VolumeRef) -> Request:
     if isinstance(reference, Volume):
         if reference.key is not None:
             return Request("storage_vol_lookup_by_key", {"key": reference.key})
+
         return Request(
             "storage_vol_lookup_by_name", {"pool": pool, "name": reference.name}
         )
+
     if reference.startswith("/"):
         return Request("storage_vol_lookup_by_path", {"path": reference})
+
     return Request("storage_vol_lookup_by_name", {"pool": pool, "name": reference})
 
 
@@ -165,6 +172,7 @@ def snapshot_lookup(domain: Handle, reference: SnapshotRef) -> Request:
     name = reference.name if isinstance(reference, Snapshot) else reference
     if name is None:
         raise TypeError("a snapshot is found by name; the model has none")
+
     return Request(
         "domain_snapshot_lookup_by_name",
         {"dom": domain, "name": name, "flags": 0},
@@ -182,6 +190,7 @@ def checkpoint_lookup(domain: Handle, reference: CheckpointRef) -> Request:
     name = reference.name if isinstance(reference, Checkpoint) else reference
     if name is None:
         raise TypeError("a checkpoint is found by name; the model has none")
+
     return Request(
         "domain_checkpoint_lookup_by_name",
         {"dom": domain, "name": name, "flags": 0},
@@ -199,6 +208,7 @@ def network_port_lookup(network: Handle, reference: NetworkPortRef) -> Request:
     uuid_text = _uuid_text(reference)
     if uuid_text is None:
         raise TypeError("a network port is found by UUID")
+
     return Request(
         "network_port_lookup_by_uuid", {"network": network, "uuid": uuid_text}
     )
@@ -214,7 +224,9 @@ def nwfilter_binding_lookup(reference: NwFilterBindingRef) -> Request:
     if isinstance(reference, FilterBinding):
         if reference.portdev is None:
             raise TypeError("a binding is found by port device; the model has none")
+
         reference = reference.portdev.name
+
     return Request("nwfilter_binding_lookup_by_port_dev", {"name": reference})
 
 
@@ -229,9 +241,11 @@ def _lookup_by_name_or_uuid(prefix: str, reference: object) -> Request:
     uuid_text = _uuid_text(reference)
     if uuid_text is not None:
         return Request(f"{prefix}_lookup_by_uuid", {"uuid": uuid_text})
+
     name = reference if isinstance(reference, str) else getattr(reference, "name", None)
     if not isinstance(name, str):
         raise TypeError(f"cannot find a {prefix} by {reference!r}")
+
     return Request(f"{prefix}_lookup_by_name", {"name": name})
 
 
@@ -243,7 +257,9 @@ def _uuid_text(reference: object) -> str | None:
     """
     if isinstance(reference, UUID):
         return str(reference)
+
     if isinstance(reference, str) and _UUID_TEXT.fullmatch(reference):
         return reference
+
     model_uuid = getattr(reference, "uuid", None)
     return model_uuid if isinstance(model_uuid, str) else None

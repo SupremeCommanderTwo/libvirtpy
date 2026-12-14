@@ -1,6 +1,9 @@
 """The objects of the fake daemon and what every kind of object shares."""
 
+import socket
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from libvirtpy.client.testing._common import (
@@ -15,6 +18,7 @@ from libvirtpy.client.testing._common import (
     _redefine,
 )
 from libvirtpy.client.transport import Handle
+from libvirtpy.client.types import DomainState
 from libvirtpy.rpc.errors import (
     ErrorNumber,
     ExistsError,
@@ -30,6 +34,7 @@ from libvirtpy.rpc.errors import (
     NoStorageVolumeError,
     OperationInvalidError,
 )
+from libvirtpy.rpc.typed_params import TypedValue
 from libvirtpy.xml.domain import Domain
 from libvirtpy.xml.interface import HostInterface
 from libvirtpy.xml.network import Network
@@ -38,6 +43,16 @@ from libvirtpy.xml.nwfilter import Filter
 from libvirtpy.xml.secret import Secret
 from libvirtpy.xml.snapshot import Snapshot
 from libvirtpy.xml.storage import Pool, Volume
+
+
+@dataclass
+class _FakeBlockJob:
+    path: str
+    dest_xml: str
+    job_type: int
+    bandwidth: int
+    cur: int = 1024
+    end: int = 1024
 
 
 class FakeState:
@@ -56,6 +71,14 @@ class FakeState:
         self._devices: dict[str, Device] = {}
         self._snapshots: dict[tuple[str, str], Snapshot] = {}
         self._snapshot_count = 0
+        self._block_jobs: dict[tuple[str, str], _FakeBlockJob] = {}
+        self._block_io_tune: dict[tuple[str, str], dict[str, TypedValue]] = {}
+        self._fstrim_calls: list[tuple[str, str | None, int, int]] = []
+        self._associated_fds: dict[tuple[str, str], int] = {}
+        self._open_sockets: list[socket.socket] = []
+        self._current_fds: tuple[int, ...] = ()
+        self._migrations: dict[bytes, dict[str, Any]] = {}
+        self._migration_seq = 0
 
     def _define(
         self,
@@ -190,6 +213,31 @@ class FakeState:
             if model_uuid is not None and UUID(model_uuid) == wanted:
                 return _handle_of(entry.model)
         raise not_found(uuid_text)
+
+    def _domain(self, arguments: Arguments) -> _Entry[Domain]:
+        return self._get(self._domains, arguments, self._no_domain)
+
+    def _require_running(self, arguments: Arguments) -> _Entry[Domain]:
+        entry = self._domain(arguments)
+        if not entry.active:
+            raise OperationInvalidError(
+                "domain is not running", code=ErrorNumber.OPERATION_INVALID
+            )
+
+        return entry
+
+    def _run(self, entry: _Entry[Domain], *, paused: bool) -> None:
+        entry.active = True
+        entry.state = DomainState.PAUSED if paused else DomainState.RUNNING
+        entry.model.id = self._next_domain_id
+        self._next_domain_id += 1
+
+    def _stop_domain(self, entry: _Entry[Domain]) -> None:
+        entry.active = False
+        entry.state = DomainState.SHUTOFF
+        entry.model.id = None
+        if entry.transient:
+            del self._domains[_key_of(entry.model)]
 
     def _no_domain(self, what: str) -> LibvirtError:
         return NoDomainError(

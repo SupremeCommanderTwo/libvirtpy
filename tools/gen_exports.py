@@ -40,6 +40,7 @@ def read_all(module_name: str) -> list[str] | None:
     for node in tree.body:
         if not isinstance(node, ast.Assign):
             continue
+
         if any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
             return [
                 str(ast.literal_eval(element))
@@ -61,9 +62,11 @@ def package_modules(package_name: str) -> list[str]:
     for path in sorted(package_dir.glob("*.py")):
         if path.name == "__init__.py":
             continue
+
         module_name = f"{package_name}.{path.stem}"
         if read_all(module_name) is not None:
             names.append(module_name)
+
     return names
 
 

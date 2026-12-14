@@ -4,12 +4,18 @@ The generated classes ``LibvirtClient`` and ``AsyncLibvirtClient`` add one
 one-line method per operation of ``libvirtpy.client.operations``.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from enum import IntEnum
 from types import TracebackType
 from typing import Protocol, TypeVar, runtime_checkable
 
 from libvirtpy.client._runner import run_async, run_sync
+from libvirtpy.client.migration import (
+    MigrationParamValue,
+    run_migration_async,
+    run_migration_sync,
+)
+from libvirtpy.client.references import DomainRef
 from libvirtpy.client.transport import AsyncTransport, Operation, Transport
 from libvirtpy.client.wire import WireTransport
 from libvirtpy.client.wire_aio import AsyncWireTransport
@@ -21,6 +27,7 @@ from libvirtpy.rpc.subscription import (
     AsyncSubscription,
     Subscription,
 )
+from libvirtpy.xml.domain import Domain
 
 __all__ = ["AsyncClientBase", "SyncClientBase"]
 
@@ -118,12 +125,13 @@ class SyncClientBase:
         :raises ConnectionError: if the daemon cannot be reached.
         :raises AuthFailedError: if the authentication fails.
         """
-        options = ConnectionOptions(
-            timeout,
-            keepalive_interval,
-            keepalive_count,
-            reconnect_attempts if reconnect else 0,
-            reconnect_delay,
+        options = _connection_options(
+            timeout=timeout,
+            keepalive_interval=keepalive_interval,
+            keepalive_count=keepalive_count,
+            reconnect=reconnect,
+            reconnect_attempts=reconnect_attempts,
+            reconnect_delay=reconnect_delay,
         )
         return cls(
             WireTransport.from_uri(uri, read_only=read_only, sasl=sasl, options=options)
@@ -162,6 +170,7 @@ class SyncClientBase:
                 "events need a connection to a libvirt daemon",
                 code=ErrorNumber.NO_SUPPORT,
             )
+
         return transport.subscribe(source, kinds, target, max_events)
 
     def close(self) -> None:
@@ -196,6 +205,46 @@ class SyncClientBase:
         :returns: its result.
         """
         return run_sync(operation, self._transport.call)
+
+    def migrate_domain(
+        self: SyncSelf,
+        domain: DomainRef,
+        target_client: SyncSelf | None = None,
+        *,
+        dconn_uri: str | None = None,
+        uri: str | None = None,
+        params: Mapping[str, MigrationParamValue] | None = None,
+        flags: int = 0,
+    ) -> Domain | None:
+        """Migrate a domain to another host using the libvirt v3 protocol.
+
+        When ``target_client`` is given (and ``MigrationFlags.PEER2PEER`` is not
+        set), coordinates the 5-step client handshake (``begin3_params`` ->
+        ``prepare3_params`` -> ``perform3_params`` -> ``finish3_params`` ->
+        ``confirm3_params``) and rolls back with ``cancelled=True`` on failure.
+        With ``MigrationFlags.PEER2PEER``, runs ``perform3_params`` against
+        ``dconn_uri``.
+
+        :param domain: domain on the source connection to migrate.
+        :param target_client: destination ``LibvirtClient`` for client-driven
+            migration.
+        :param dconn_uri: destination libvirt URI (required for peer-to-peer).
+        :param uri: migration transport URI override (``migrate_uri``).
+        :param params: migration typed parameters (``bandwidth``,
+            ``migrate_disks``, ``destination_xml``, ...).
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: destination ``Domain`` model, or ``None`` for peer-to-peer.
+        """
+        target_run = target_client._run if target_client is not None else None
+        return run_migration_sync(
+            self._run,
+            target_run,
+            domain,
+            dconn_uri=dconn_uri,
+            uri=uri,
+            params=params,
+            flags=flags,
+        )
 
 
 class AsyncClientBase:
@@ -245,12 +294,13 @@ class AsyncClientBase:
         :raises ConnectionError: if the daemon cannot be reached.
         :raises AuthFailedError: if the authentication fails.
         """
-        options = ConnectionOptions(
-            timeout,
-            keepalive_interval,
-            keepalive_count,
-            reconnect_attempts if reconnect else 0,
-            reconnect_delay,
+        options = _connection_options(
+            timeout=timeout,
+            keepalive_interval=keepalive_interval,
+            keepalive_count=keepalive_count,
+            reconnect=reconnect,
+            reconnect_attempts=reconnect_attempts,
+            reconnect_delay=reconnect_delay,
         )
         transport = await AsyncWireTransport.from_uri(
             uri, read_only=read_only, sasl=sasl, options=options
@@ -290,6 +340,7 @@ class AsyncClientBase:
                 "events need a connection to a libvirt daemon",
                 code=ErrorNumber.NO_SUPPORT,
             )
+
         return await transport.subscribe(source, kinds, target, max_events)
 
     async def close(self) -> None:
@@ -324,3 +375,72 @@ class AsyncClientBase:
         :returns: its result.
         """
         return await run_async(operation, self._transport.call)
+
+    async def migrate_domain(
+        self: AsyncSelf,
+        domain: DomainRef,
+        target_client: AsyncSelf | None = None,
+        *,
+        dconn_uri: str | None = None,
+        uri: str | None = None,
+        params: Mapping[str, MigrationParamValue] | None = None,
+        flags: int = 0,
+    ) -> Domain | None:
+        """Migrate a domain to another host using the libvirt v3 protocol.
+
+        When ``target_client`` is given (and ``MigrationFlags.PEER2PEER`` is not
+        set), coordinates the 5-step client handshake (``begin3_params`` ->
+        ``prepare3_params`` -> ``perform3_params`` -> ``finish3_params`` ->
+        ``confirm3_params``) and rolls back with ``cancelled=True`` on failure.
+        With ``MigrationFlags.PEER2PEER``, runs ``perform3_params`` against
+        ``dconn_uri``.
+
+        :param domain: domain on the source connection to migrate.
+        :param target_client: destination ``AsyncLibvirtClient`` for
+            client-driven migration.
+        :param dconn_uri: destination libvirt URI (required for peer-to-peer).
+        :param uri: migration transport URI override (``migrate_uri``).
+        :param params: migration typed parameters (``bandwidth``,
+            ``migrate_disks``, ``destination_xml``, ...).
+        :param flags: ``MigrationFlags`` bitmask.
+        :returns: destination ``Domain`` model, or ``None`` for peer-to-peer.
+        """
+        target_run = target_client._run if target_client is not None else None
+        return await run_migration_async(
+            self._run,
+            target_run,
+            domain,
+            dconn_uri=dconn_uri,
+            uri=uri,
+            params=params,
+            flags=flags,
+        )
+
+
+def _connection_options(
+    *,
+    timeout: float | None,
+    keepalive_interval: float | None,
+    keepalive_count: int,
+    reconnect: bool,
+    reconnect_attempts: int,
+    reconnect_delay: float,
+) -> ConnectionOptions:
+    """Build ``ConnectionOptions`` with reconnect attempt count resolved.
+
+    :param timeout: call timeout in seconds.
+    :param keepalive_interval: seconds between pings, or ``None``.
+    :param keepalive_count: unanswered pings before failure.
+    :param reconnect: whether reconnects are enabled.
+    :param reconnect_attempts: maximum reconnect retries when enabled.
+    :param reconnect_delay: initial backoff delay in seconds.
+    :returns: initialized ``ConnectionOptions``.
+    """
+    attempts = reconnect_attempts if reconnect else 0
+    return ConnectionOptions(
+        timeout,
+        keepalive_interval,
+        keepalive_count,
+        attempts,
+        reconnect_delay,
+    )

@@ -242,5 +242,7 @@ def _name_value_pairs(reply: object) -> dict[str, int]:
     for item in items:
         if not isinstance(item, types.NodeGetCpuStats | types.NodeGetMemoryStats):
             raise TypeError(f"expected a statistic, got {item!r}")
+
         statistics[item.field] = item.value
+
     return statistics

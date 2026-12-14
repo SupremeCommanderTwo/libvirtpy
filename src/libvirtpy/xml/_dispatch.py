@@ -102,13 +102,7 @@ class _DiscriminatedUnionSerializer(Serializer):
             return None
 
         if isinstance(element, StableXmlElement):
-            found, value = element.peek_element_attribute(
-                self._element_name, self._attribute_name
-            )
-            if not found:
-                return None
-
-            target = self._mapping.get(value)
+            target = self._peek_target(element)
             if target is not None:
                 return target.deserialize(
                     element,
@@ -126,6 +120,20 @@ class _DiscriminatedUnionSerializer(Serializer):
             empty_as_string=empty_as_string,
         )
 
+    def _peek_target(self, element: StableXmlElement) -> Serializer | None:
+        """Look up the matching variant serializer via attribute peek.
+
+        :param element: parent element supporting ``peek_element_attribute``.
+        :returns: matching variant serializer, or ``None`` if absent/unmapped.
+        """
+        found, value = element.peek_element_attribute(
+            self._element_name, self._attribute_name
+        )
+        if not found:
+            return None
+
+        return self._mapping.get(value)
+
 
 def ensure_built(root_model: type[Any], base_class: type[Any]) -> None:
     """Build ``root_model`` and every reachable submodel once, thread-safely.
@@ -137,21 +145,36 @@ def ensure_built(root_model: type[Any], base_class: type[Any]) -> None:
         return
 
     with _BUILD_LOCK:
-        if root_model in _BUILT_MODELS and root_model.__xml_serializer__ is not None:
-            return
+        _build_hierarchy(root_model, base_class)
 
-        ordered: list[type[Any]] = []
-        _collect_models(root_model, base_class, set(), ordered)
 
-        for candidate in ordered:
-            if (
-                candidate.__xml_serializer__ is None
-                or not candidate.__pydantic_complete__
-            ):
-                candidate.model_rebuild()
-            if candidate.__xml_serializer__ is not None:
-                optimize_serializer(candidate.__xml_serializer__)
-                _BUILT_MODELS.add(candidate)
+def _build_hierarchy(root_model: type[Any], base_class: type[Any]) -> None:
+    """Rebuild unbuilt models in dependency order and optimize serializers.
+
+    :param root_model: root model class.
+    :param base_class: ``LibvirtXmlModel`` base class.
+    """
+    if root_model in _BUILT_MODELS and root_model.__xml_serializer__ is not None:
+        return
+
+    ordered: list[type[Any]] = []
+    _collect_models(root_model, base_class, set(), ordered)
+
+    for candidate in ordered:
+        _build_single_model(candidate)
+
+
+def _build_single_model(candidate: type[Any]) -> None:
+    """Ensure ``candidate`` has a built, optimized XML serializer.
+
+    :param candidate: model class to rebuild if incomplete.
+    """
+    if candidate.__xml_serializer__ is None or not candidate.__pydantic_complete__:
+        candidate.model_rebuild()
+
+    if candidate.__xml_serializer__ is not None:
+        optimize_serializer(candidate.__xml_serializer__)
+        _BUILT_MODELS.add(candidate)
 
 
 def optimize_serializer(serializer: Serializer | None) -> None:
@@ -161,6 +184,7 @@ def optimize_serializer(serializer: Serializer | None) -> None:
     """
     if serializer is None or id(serializer) in _OPTIMIZED_SERIALIZERS:
         return
+
     _OPTIMIZED_SERIALIZERS.add(id(serializer))
 
     if isinstance(serializer, model.ModelSerializer):
@@ -170,6 +194,7 @@ def optimize_serializer(serializer: Serializer | None) -> None:
                 serializer._field_serializers[field_name] = replacement
             else:
                 optimize_serializer(child)
+
         return
 
     if isinstance(serializer, model.RootModelSerializer):
@@ -179,6 +204,7 @@ def optimize_serializer(serializer: Serializer | None) -> None:
             serializer._root_serializer = replacement
         else:
             optimize_serializer(root)
+
         return
 
     if isinstance(
@@ -208,6 +234,7 @@ def _collect_models(
     """
     if cls in seen:
         return
+
     seen.add(cls)
 
     for field_info in cls.model_fields.values():
@@ -307,7 +334,9 @@ def _common_plain_attributes(
                 and entity.ns is None
             ):
                 names.add(field_name)
+
         sets.append(names)
+
     return set.intersection(*sets)
 
 
@@ -325,33 +354,74 @@ def _mapping_for_attribute(
     mapping: dict[str | None, model.ModelProxySerializer] = {}
 
     for proxy in proxies:
-        field_info = proxy.model.model_fields[field_name]
-        entity = extract_field_xml_entity_info(field_info)
-        if entity is None:
+        parsed = _proxy_attribute_values(proxy, field_name)
+        if parsed is None:
             return None
-        xml_name = entity.path or field_name
+
+        xml_name, values, allows_none = parsed
         if attribute_name is None:
             attribute_name = xml_name
         elif attribute_name != xml_name:
             return None
 
-        parsed = _literal_values(field_info.annotation)
-        if parsed is None:
+        if not _register_variant_values(mapping, values, allows_none, proxy):
             return None
-        values, allows_none = parsed
-
-        for value in values:
-            if value in mapping:
-                return None
-            mapping[value] = proxy
-        if allows_none:
-            if None in mapping:
-                return None
-            mapping[None] = proxy
 
     if attribute_name is None:
         return None
+
     return attribute_name, mapping
+
+
+def _proxy_attribute_values(
+    proxy: model.ModelProxySerializer, field_name: str
+) -> tuple[str, list[str], bool] | None:
+    """Extract XML attribute name and literal values from one variant model.
+
+    :param proxy: variant proxy serializer.
+    :param field_name: field name shared by variants.
+    :returns: ``(xml_name, values, allows_none)`` or ``None`` if unusable.
+    """
+    field_info = proxy.model.model_fields[field_name]
+    entity = extract_field_xml_entity_info(field_info)
+    if entity is None:
+        return None
+
+    parsed = _literal_values(field_info.annotation)
+    if parsed is None:
+        return None
+
+    values, allows_none = parsed
+    return entity.path or field_name, values, allows_none
+
+
+def _register_variant_values(
+    mapping: dict[str | None, model.ModelProxySerializer],
+    values: list[str],
+    allows_none: bool,
+    proxy: model.ModelProxySerializer,
+) -> bool:
+    """Insert ``proxy`` keys into ``mapping``, returning ``False`` on conflict.
+
+    :param mapping: accumulated value-to-proxy map.
+    :param values: literal string keys for ``proxy``.
+    :param allows_none: whether ``None`` also selects ``proxy``.
+    :param proxy: variant proxy serializer.
+    :returns: ``True`` if all keys were unique.
+    """
+    for value in values:
+        if value in mapping:
+            return False
+
+        mapping[value] = proxy
+
+    if allows_none:
+        if None in mapping:
+            return False
+
+        mapping[None] = proxy
+
+    return True
 
 
 def _literal_values(annotation: object) -> tuple[list[str], bool] | None:
@@ -360,25 +430,37 @@ def _literal_values(annotation: object) -> tuple[list[str], bool] | None:
     :param annotation: the attribute's type annotation.
     :returns: ``(values, allows_none)``, or ``None`` if not string literals.
     """
-    if get_origin(annotation) is Literal:
-        args = get_args(annotation)
-        return (
-            ([v for v in args if isinstance(v, str)], False)
-            if all(isinstance(v, str) for v in args)
-            else None
-        )
+    direct = _literal_strings(annotation)
+    if direct is not None:
+        return direct, False
 
     values: list[str] = []
     allows_none = False
     for arm in get_args(annotation):
         if arm is type(None):
             allows_none = True
-        elif get_origin(arm) is Literal:
-            args = get_args(arm)
-            if not all(isinstance(v, str) for v in args):
-                return None
-            values.extend(v for v in args if isinstance(v, str))
-        else:
+            continue
+
+        arm_values = _literal_strings(arm)
+        if arm_values is None:
             return None
 
+        values.extend(arm_values)
+
     return (values, allows_none) if values else None
+
+
+def _literal_strings(annotation: object) -> list[str] | None:
+    """Return string values from a ``Literal[...]`` annotation, else ``None``.
+
+    :param annotation: type annotation or union arm.
+    :returns: list of literal strings or ``None``.
+    """
+    if get_origin(annotation) is not Literal:
+        return None
+
+    args = get_args(annotation)
+    if not all(isinstance(v, str) for v in args):
+        return None
+
+    return [v for v in args if isinstance(v, str)]
