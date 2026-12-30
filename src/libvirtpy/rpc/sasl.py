@@ -224,7 +224,11 @@ class Scram:
 
 
 class DigestMd5:
-    """DIGEST-MD5 (RFC 2831), authentication only (``qop=auth``)."""
+    """Legacy DIGEST-MD5 (RFC 2831), authentication only (``qop=auth``).
+
+    The protocol requires MD5 for its challenge and response. Prefer SCRAM
+    with a salted password derivation when the daemon offers it.
+    """
 
     name = "DIGEST-MD5"
 
@@ -277,8 +281,8 @@ class DigestMd5:
             self._stage = 1
             return self._respond(_directives(_text(challenge)))
 
-        rspauth = _directives(_text(challenge)).get("rspauth")
-        if rspauth != self._expected_rspauth:
+        rspauth = _directives(_text(challenge)).get("rspauth", "")
+        if not hmac.compare_digest(rspauth.encode(), self._expected_rspauth.encode()):
             raise _failure("the server could not prove it knows the password")
 
         self._stage = 2

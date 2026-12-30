@@ -97,6 +97,23 @@ def test_digest_md5_matches_rfc_2831() -> None:
     assert mechanism.finished
 
 
+@pytest.mark.parametrize(
+    "proof", [b"other=value", b"rspauth=wrong", b"rspauth=\xc3\xa9"]
+)
+def test_digest_md5_rejects_invalid_server_proof(proof: bytes) -> None:
+    """Reject missing and malformed server proofs.
+
+    :param proof: the final server message.
+    :return: None.
+    """
+    mechanism = DigestMd5(SaslCredentials("u", "p"), "h")
+    mechanism.step(b'nonce="n",qop="auth"')
+    with pytest.raises(AuthFailedError, match="prove"):
+        mechanism.step(proof)
+
+    assert not mechanism.finished
+
+
 def test_digest_md5_refuses_a_security_layer_only_server() -> None:
     mechanism = DigestMd5(SaslCredentials("u", "p"), "h")
 

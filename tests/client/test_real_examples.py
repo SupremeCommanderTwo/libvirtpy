@@ -4,9 +4,13 @@ import runpy
 import subprocess
 import sys
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+from libvirtpy.client import LibvirtClient
 
 REAL = Path(__file__).resolve().parents[2] / "examples" / "real"
 SCRIPTS = sorted(REAL.glob("[0-9]*.py"))
@@ -52,6 +56,57 @@ def run(
 
     captured = capsys.readouterr()
     return Outcome(returncode, captured.out, captured.err)
+
+
+@pytest.mark.parametrize("command", [("screenshot", "vm"), ("download", "pool", "vol")])
+@pytest.mark.parametrize(
+    "target", ["../outside", "/absolute", "sub/file", "link", "file", "new.img"]
+)
+def test_stream_output(
+    command: tuple[str, ...],
+    target: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check stream output and protect existing files.
+
+    :param command: the stream subcommand and its arguments.
+    :param target: the requested destination.
+    :param tmp_path: the temporary directory.
+    :param capsys: captured console output.
+    :param monkeypatch: temporary client and directory overrides.
+    :return: None.
+    """
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    original = workspace / "file"
+    original.write_bytes(b"original")
+    (workspace / "link").symlink_to(original)
+    stream = BytesIO(b"stream")
+    monkeypatch.setattr(stream, "reply", "image/png", raising=False)
+    connection = MagicMock()
+    client = connection.__enter__.return_value
+    client.take_domain_screenshot.return_value = stream
+    client.download_pool_volume.return_value = stream
+    monkeypatch.setattr(LibvirtClient, "open", MagicMock(return_value=connection))
+    result = run(
+        REAL / "10_screenshot_and_download.py",
+        *command,
+        target,
+        capsys=capsys,
+        monkeypatch=monkeypatch,
+    )
+    assert original.read_bytes() == b"original"
+    assert not (tmp_path / "outside").exists()
+    if target == "new.img":
+        assert result.returncode == 0
+        assert (workspace / target).read_bytes() == b"stream"
+    elif target in {"file", "link"}:
+        assert result.returncode == 1
+    else:
+        assert result.returncode == 2
 
 
 def test_example_runs_as_a_script() -> None:

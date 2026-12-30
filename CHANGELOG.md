@@ -4,6 +4,16 @@ All notable changes to libvirtpy are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-30
+
+### Security
+
+- The screenshot and volume download example now accepts only a filename in
+  the current directory and creates the output file exclusively. This prevents
+  path traversal, overwriting existing files, and writing through symlinks.
+- `libvirtpy.rpc` now compares the DIGEST-MD5 server proof (`rspauth`) in
+  constant time using `hmac.compare_digest`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
